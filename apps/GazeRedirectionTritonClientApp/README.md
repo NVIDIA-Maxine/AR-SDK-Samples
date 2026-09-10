@@ -41,6 +41,7 @@ Command-Line Arguments for the Gaze Redirection Triton Client Application
 | `--log=<file>`                 | Log SDK errors to a file, "stderr" or "" (default stderr) |
 | `--log_level=<N>`              | The desired log level: {`0`, `1`, `2`} = {FATAL, ERROR, WARNING}, respectively (default `1`) |
 | `--eyesize_sensitivity`        | Set the eye size sensitivity parameter, an integer value between `2` and `6` (default `3`) |
+| `--multi_person`               | Redirect eye contact for every detected face in each stream instead of a single face (default `0`), non-zero value to enable |
 | `--enable_look_away`           | Enables random look away to avoid staring (default 0), non-zero value to enable |
 | `--look_away_offset_max`       | Maximum integer value of gaze offset angle (degrees) when lookaway is enabled (default `5`) |
 | `--look_away_interval_min`     | Minimum value in seconds (integer value) for the lookaway interval in seconds (default `3`) |

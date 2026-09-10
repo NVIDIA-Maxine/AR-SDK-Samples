@@ -11,7 +11,8 @@ The ActiveSpeakerDetectionApp processes video and multiple audio track inputs to
 - Track speaker identities across frames
 - Identify which speakers are actively speaking
 - Draw color-coded bounding boxes indicating speaker state
-- Display tracking IDs and confidence scores
+- Display tracking IDs and detection confidence scores
+- Optionally write per-frame detection data as JSONL
 
 Input expectations
 -----------------
@@ -27,31 +28,38 @@ This app requires the following features to be installed. Make sure to install t
 Usage
 -----
 
-### Basic Usage
+Basic Usage
+-----------
 
 ```bash
 ./run_activespeakerdetectionapp.bat  # Windows
 ./run_activespeakerdetectionapp.sh   # Linux
 ```
 
-### Command Line Arguments
+Command Line Arguments
+----------------------
 
 | Argument                    | Description |
 |-----------------------------|-------------|
+| `--verbose[={true\|false}]` | Enable verbose output (default: false) |
+| `--show[={true\|false}]`    | Show output video window (default: false) |
 | `--in_video=<path>`         | Input video file path (required) |
 | `--in_audios=<a0,a1,...>`   | Comma-separated WAV paths (required). With `--diarization`, exactly one mix-down file is expected; logical channels are derived from diarization speaker IDs. |
 | `--out_video=<path>`        | Output video file path (default: `activeSpeakerDetectionOutput.mp4`) |
+| `--out_json=<path>`         | Output JSONL file path (optional) |
 | `--codec=<fourcc>`          | FOURCC for output video (default: `mp4v`; e.g. `avc1` for H.264) |
 | `--model_path=<path>`       | Directory containing the TRT models (required) |
-| `--show[={true\|false}]`    | Show output video window (default: false) |
-| `--verbose[={true\|false}]` | Enable verbose output (default: false) |
 | `--log=<file>`              | Log SDK errors to file, `"stderr"` or `""` (default: `stderr`) |
 | `--log_level=<N>`           | Log level: `{0, 1, 2, 3}` = `{FATAL, ERROR, WARNING, INFO}` (default: 1) |
 | `--sync_tolerance=<f>`      | Min sync score [0, 1] to consider speaking (`-1` = unset, use SDK default) |
 | `--max_sync_faces=<N>`      | Max faces for sync discrimination (default: `0` = no limit) |
 | `--diarization=<path>`      | Path to diarization JSON file for active audio ID determination |
+| `--enable_vad[={true\|false}]` | Enable denoiser voice activity detection when silent-track filtering is disabled (default: true) |
+| `--filter_silent[={true\|false}]` | Filter candidate audio IDs using silent-track filtering instead of denoiser VAD (default: false) |
+| `--enable_va_smoothing[={true\|false}]` | Enable voice activity smoothing (default: true) |
 
-### Example
+Example
+-------
 
 ```bash
 # Multiple audio tracks (comma-separated)
@@ -59,12 +67,14 @@ ActiveSpeakerDetectionApp \
   --in_video=activeSpeakerDetectionSampleVideo.mp4 \
   --in_audios=activeSpeakerDetectionSampleAudio0.wav,activeSpeakerDetectionSampleAudio1.wav \
   --out_video=activeSpeakerDetectionOutput.mp4 \
+  --out_json=activeSpeakerDetectionOutput.jsonl \
   --model_path=/path/to/models \
   --show \
   --verbose
 ```
 
-## Diarization Input
+Diarization Input
+-----------------
 
 Use `--diarization=<path>` to provide a diarization JSON file that controls which
 audio tracks are active at each point in time. The JSON must contain a `words` array
@@ -88,36 +98,49 @@ ActiveSpeakerDetectionApp \
   --verbose
 ```
 
-## Output
+Voice Activity Options
+----------------------
+
+Denoiser VAD and silent-track filtering are mutually exclusive. To use silent-track
+filtering, pass `--enable_vad=false --filter_silent=true`.
+
+Without `--diarization`, denoiser VAD with low voice activity smoothing is enabled by default.
+With `--diarization`, audio filtering is disabled and high voice activity smoothing is used
+when smoothing is enabled.
+
+Output
+------
 
 **Output file size and codec:** Output video uses **`mp4v` (MPEG-4)** by default for better compression.
 Use `--codec=<fourcc>` (e.g. `avc1` for H.264) for quality/size tradeoffs.
+
+If `--out_json` is provided, the app writes one JSON object per output frame to the JSONL file.
 
 The application generates an output video file with:
 - **Green bounding boxes**: Active speakers (currently speaking)
 - **Blue bounding boxes**: Previously identified speakers (audio ID assigned, not currently speaking)
 - **Red bounding boxes**: Tracked faces with no audio assigned yet
-- **Labels**: 
-  - Top-left: `"Track:Y (confidence)"` showing tracking ID and confidence score
+- **Labels**:
+  - Top-left: `"Track:Y (confidence)"` showing tracking ID and detection confidence score
   - Bottom-right: `"Audio:X"` showing audio ID (only displayed when audio is assigned)
 
-## FFmpeg Video Backend (Optional)
+FFmpeg Video Backend (Optional)
+-------------------------------
 
-### Windows
+Windows
+-------
 
-To use the FFmpeg video backend instead of the default Microsoft Media Foundation decoder, you need to install `opencv_ffmpeg346_64.dll`:
+To use the FFmpeg video backend instead of the default Microsoft Media Foundation decoder, install the OpenCV FFmpeg backend DLL that matches the OpenCV version and architecture used by the sample app:
 
-1. Download `opencv-3.4.6-vc14_vc15.exe` from https://sourceforge.net/projects/opencvlibrary/files/3.4.6/opencv-3.4.6-vc14_vc15.exe/download
-2. Double-click `opencv-3.4.6-vc14_vc15.exe` to extract files to a local folder
-3. In the local folder, locate `opencv_ffmpeg346_64.dll` in "opencv\build\bin" folder
-4. Copy `opencv_ffmpeg346_64.dll` into the same folder as `ActiveSpeakerDetectionApp.exe`
+1. Download the OpenCV Windows package that matches the OpenCV version used by the sample app. For example, OpenCV 3.4.6 is available from https://sourceforge.net/projects/opencvlibrary/files/3.4.6/opencv-3.4.6-vc14_vc15.exe/download
+2. Extract the package to a local folder.
+3. In the extracted folder, locate the FFmpeg backend DLL in the `opencv\build\bin` folder. The name depends on the OpenCV version, for example `opencv_ffmpeg*.dll` or `opencv_videoio_ffmpeg*.dll`.
+4. Copy the matching FFmpeg backend DLL into the same folder as `ActiveSpeakerDetectionApp.exe`.
 
 The app will default to the FFmpeg backend if it is available.
 
-### Linux
+Linux
+-----
 
-The FFmpeg backend should be available if ffmpeg is installed. If not, install it using:
-
-```bash
-apt install ffmpeg
-```
+When using `build_samples.sh`, the required Linux dependencies are installed by the build script.
+For manual builds, make sure `ffmpeg` and `ffprobe` are available on `PATH` using your distribution's package manager.

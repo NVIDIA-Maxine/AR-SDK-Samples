@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2020-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2020-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
@@ -154,6 +154,7 @@ class FaceEngine {
   FaceEngine::Err acquireFaceBox(cv::Mat& src, NvAR_Rect& faceBox,int variant = 0); 
   FaceEngine::Err acquireFaceBoxAndLandmarks(cv::Mat& src, NvAR_Point2f* refMarks, NvAR_Rect& faceBox, int variant = 0);
   void setFaceStabilization(bool);
+  void setUsePinnedMemory(bool _bUsePinnedMemory);
   Err setNumLandmarks(int);
   int getNumLandmarks() { return numLandmarks; }
   void DrawPose(const cv::Mat& src, const NvAR_Quaternion* pose) const;
@@ -175,7 +176,10 @@ class FaceEngine {
 
   bool bStabilizeFace;
   bool bUseOTAU;
+  bool bUsePinnedMemory = false;
   char *fdOTAModelPath, *ldOTAModelPath;
+  std::string cacheDir;
+  unsigned int cacheMode = 0;
 
   FaceEngine() {
     batchSize = 1;

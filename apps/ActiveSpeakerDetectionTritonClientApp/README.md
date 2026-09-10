@@ -38,7 +38,7 @@ The output videos will show:
 - **Blue bounding boxes** around previously identified speakers (audio ID assigned, not currently speaking)
 - **Red bounding boxes** around tracked faces with no audio assigned yet
 - **Text labels**:
-  - Top-left: `"Track:Y (confidence)"` showing tracking ID and confidence score
+  - Top-left: `"Track:Y (confidence)"` showing tracking ID and detection confidence score
   - Bottom-right: `"Audio:X"` showing audio ID (only displayed when audio is assigned)
 
 Required Features
@@ -81,21 +81,32 @@ Command-Line Arguments for the Speaker Detection Triton Client Application
 
 | Argument                               | Description |
 |----------------------------------------|-------------|
-| `--src_videos=<v0,v1,...>`             | Comma separated list of identically sized source video files |
-| `--src_audios=<v0_a0+v0_a1,v1_a0,...>` | Audio files per video. Comma separates videos, `+` separates tracks. With `--diarization`, exactly one mix-down WAV is expected per video; logical channels are derived from diarization speaker IDs. Example: `"audio0_0.wav+audio0_1.wav,audio1_0.wav"` means video0 has 2 audio tracks, video1 has 1 audio track. |
-| `--output_name_tag=<string>`           | A string appended to each input video file to create the corresponding output file name (default: `output`) |
-| `--output_codec=<fourcc>`              | FourCC code for the desired codec (default: `mp4v` -- MPEG-4) |
-| `--output_format=<format>`             | Format of the output video (default: `mp4`) |
-| `--sync_tolerance=<f>`                 | Min sync score [0, 1] to consider speaking (`-1` = unset, use SDK default) |
-| `--max_sync_faces=<N>`                 | Max faces for sync discrimination (default: `0` = no limit) |
-| `--multiview[={true\|false}]`          | Enable cross-stream face identification with consistent tracking IDs across all camera streams (default: false) |
-| `--diarization=<d0,d1,...>`            | Comma separated list of diarization JSON files (one per video) |
 | `--verbose[={true\|false}]`            | Print verbose information (default: false) |
 | `--url=<URL>`                          | URL to the Triton server |
 | `--grpc[={true\|false}]`               | Use gRPC for data transfer to the Triton server instead of CUDA shared memory (default: false) |
+| `--output_name_tag=<string>`           | A string appended to each input video file to create the corresponding output file name (default: `output`) |
+| `--out_json=<j0,j1,...>`               | Comma separated list of JSONL output files. If specified, one path per source video is required. |
+| `--output_codec=<fourcc>`              | FourCC code for the desired codec (default: `mp4v` -- MPEG-4) |
+| `--output_format=<format>`             | Format of the output video (default: `mp4`) |
 | `--log=<file>`                         | Log SDK errors to a file, `"stderr"` or `""` (default: `stderr`) |
 | `--log_level=<N>`                      | The desired log level: `{0, 1, 2, 3}` = `{FATAL, ERROR, WARNING, INFO}` (default: 1) |
+| `--src_videos=<v0,v1,...>`             | Comma separated list of identically sized source video files |
+| `--src_audios=<v0_a0+v0_a1,v1_a0,...>` | Audio files per video. Comma separates videos, `+` separates tracks. With `--diarization`, exactly one mix-down WAV is expected per video; logical channels are derived from diarization speaker IDs. Example: `"audio0_0.wav+audio0_1.wav,audio1_0.wav"` means video0 has 2 audio tracks, video1 has 1 audio track. |
+| `--sync_tolerance=<f>`                 | Min sync score [0, 1] to consider speaking (`-1` = unset, use SDK default) |
+| `--max_sync_faces=<N>`                 | Max faces for sync discrimination (default: `0` = no limit) |
+| `--diarization=<d0,d1,...>`            | Comma separated list of diarization JSON files (one per video) |
+| `--enable_vad[={true\|false}]`         | Enable denoiser voice activity detection when silent-track filtering is disabled (default: true) |
+| `--filter_silent[={true\|false}]`      | Filter candidate audio IDs using silent-track filtering instead of denoiser VAD (default: false) |
+| `--enable_va_smoothing[={true\|false}]` | Enable voice activity smoothing (default: true) |
+| `--multiview[={true\|false}]`          | Enable cross-stream face identification with consistent tracking IDs across all camera streams (default: false) |
+| `--help`                               | Print help text |
 
+Denoiser VAD and silent-track filtering are mutually exclusive. To use silent-track
+filtering, pass `--enable_vad=false --filter_silent=true`.
+
+Without diarization input, denoiser VAD with low voice activity smoothing is enabled by default.
+With diarization input, audio filtering is disabled and high voice activity smoothing is used
+when smoothing is enabled.
 
 Output
 ------
@@ -107,10 +118,12 @@ See the arguments table for `--output_codec` and `--output_format`.
 For each input video `input_video.mp4`, the application will generate:
 - `input_video_output.mp4` - The input video with bounding boxes and labels overlaid
 
+If `--out_json` is provided, the app writes one JSON object per output frame to each requested JSONL file. Provide one JSONL path per source video, or omit `--out_json` entirely.
+
 Example output shows:
 - Green rectangles around active speakers
 - Blue rectangles around previously identified speakers (not currently speaking)
 - Red rectangles around tracked faces with no audio assigned yet
 - Text labels:
-  - Top-left: `"Track:Y (confidence)"` showing tracking ID and confidence score
+  - Top-left: `"Track:Y (confidence)"` showing tracking ID and detection confidence score
   - Bottom-right: `"Audio:X"` showing audio ID (only displayed when audio is assigned)

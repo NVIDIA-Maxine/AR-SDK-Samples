@@ -6,16 +6,22 @@ SET "PATH=@OPENCV_PATH_STR@;@NVAR_DYNAMIC_LIBRARY_DIRS@;%PATH%"
 SET INPUT_VIDEO=lipsyncSampleVideo.mp4
 SET INPUT_AUDIO=lipsyncSampleAudio.wav
 SET OUTPUT_VIDEO=lipsync_final.mp4
+SET "INPUT_ASD="
 
-@REM Arguments to batch file, if provided.
-IF [%1] NEQ [] (SET "INPUT_VIDEO=%~1")
-IF [%2] NEQ [] (SET "INPUT_AUDIO=%~2")
-IF [%3] NEQ [] (SET "OUTPUT_VIDEO=%~3")
+@REM Optional arguments: input video, input audio, output video, and ASD JSONL.
+IF NOT "%~1"=="" (SET "INPUT_VIDEO=%~1")
+IF NOT "%~2"=="" (SET "INPUT_AUDIO=%~2")
+IF NOT "%~3"=="" (SET "OUTPUT_VIDEO=%~3")
+IF NOT "%~4"=="" (SET "INPUT_ASD=%~4")
 
 @REM Replace forward slashes with backslashes.
 SET "INPUT_VIDEO=%INPUT_VIDEO:/=\%"
 SET "INPUT_AUDIO=%INPUT_AUDIO:/=\%"
 SET "OUTPUT_VIDEO=%OUTPUT_VIDEO:/=\%"
+IF DEFINED INPUT_ASD SET "INPUT_ASD=%INPUT_ASD:/=\%"
+
+SET "ASD_ARG="
+IF DEFINED INPUT_ASD SET ASD_ARG=--in_asd="!INPUT_ASD!"
 
 SET TEMP_AUDIO=lipsyncTempAudio.wav
 SET TEMP_VIDEO=lipsyncTempVideo.avi
@@ -24,6 +30,7 @@ SET TEMP_CORRECTED_VIDEO=lipsyncTempVideo_corrected.mp4
 ECHO Input video: "%INPUT_VIDEO%" 
 ECHO Input audio: "%INPUT_AUDIO%"
 ECHO Output video: "%OUTPUT_VIDEO%"
+IF DEFINED INPUT_ASD ECHO Input ASD JSONL: "!INPUT_ASD!"
 
 @REM Extract 16 kHz mono audio.
 ffmpeg.exe -hide_banner -loglevel error -y -i "%INPUT_AUDIO%" -q:a 0 -ar 16000 -ac 1 -map a "%TEMP_AUDIO%"
@@ -35,7 +42,7 @@ IF %ERRORLEVEL% NEQ 0 (
 @REM Running the lipsync feature and generating the lipsync output.
 @REM Note that the output is video-only, ffmpeg is needed to combine with original audio.
 ECHO Generating the temporary result: "%TEMP_VIDEO%"
-LipSyncApp.exe --model_path="@NVAR_MODEL_DIR@" --in_video="%INPUT_VIDEO%" --in_audio="%TEMP_AUDIO%" --out="%TEMP_VIDEO%" --codec=ULRG
+LipSyncApp.exe --model_path="@NVAR_MODEL_DIR@" --in_video="%INPUT_VIDEO%" --in_audio="%TEMP_AUDIO%" --out="%TEMP_VIDEO%" --codec=ULRG !ASD_ARG!
 IF %ERRORLEVEL% NEQ 0 (
   ECHO LipSyncApp failed
   EXIT /b 1
@@ -56,13 +63,22 @@ IF %ERRORLEVEL% NEQ 0 (
 )
 MOVE "%TEMP_CORRECTED_VIDEO%" "%OUTPUT_VIDEO%"
 
-IF EXIST "%OUTPUT_VIDEO%" (
-  ECHO Output video: "%OUTPUT_VIDEO%" was created successfully.
-  ECHO Temporary files: "%TEMP_VIDEO%" and "%TEMP_AUDIO%" will be deleted.
-  DEL "%TEMP_VIDEO%"
-  DEL "%TEMP_AUDIO%"
-) ELSE (
-  ECHO Output video: "%OUTPUT_VIDEO%" was not created. 
-  ECHO Temporary files: "%TEMP_VIDEO%" and "%TEMP_AUDIO" will not be deleted.
+IF NOT EXIST "%OUTPUT_VIDEO%" (
+  ECHO Error: Output video "%OUTPUT_VIDEO%" was not created.
+  ECHO Temporary files: "%TEMP_VIDEO%" and "%TEMP_AUDIO%" will not be deleted.
   ECHO Please ensure ffmpeg is set up correctly as instructed in the README file.
+  EXIT /b 1
 )
+FOR %%F IN ("%OUTPUT_VIDEO%") DO (
+  IF %%~zF EQU 0 (
+    ECHO Error: Output video "%OUTPUT_VIDEO%" was created but is empty.
+    ECHO Temporary files: "%TEMP_VIDEO%" and "%TEMP_AUDIO%" will not be deleted.
+    ECHO Please ensure ffmpeg is set up correctly as instructed in the README file.
+    EXIT /b 1
+  )
+  ECHO Output video: "%OUTPUT_VIDEO%" was created successfully ^(%%~zF bytes^).
+)
+ECHO Temporary files: "%TEMP_VIDEO%" and "%TEMP_AUDIO%" will be deleted.
+DEL "%TEMP_VIDEO%"
+DEL "%TEMP_AUDIO%"
+EXIT /b 0

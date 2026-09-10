@@ -64,6 +64,7 @@ unsigned FLAG_eyeSizeSensitivity = 3;
 unsigned FLAG_lookAwayOffsetMax = 5;
 unsigned FLAG_lookAwayIntervalRange = 8;
 unsigned FLAG_lookAwayIntervalMin = 3;
+unsigned FLAG_multiPerson = 0;
 // Gaze transition thresholds with default values.
 float FLAG_gazePitchThresholdLow = 20.0;
 float FLAG_gazeYawThresholdLow = 20.0;
@@ -160,6 +161,8 @@ static void Usage() {
       "  --temporal                         temporal flag (default 0xFFFFFFFF)\n"
       "  --eyesize_sensitivity              set the eye size sensitivity parameter, an integer value between 2 and 6 "
       "(default 3)\n"
+      "  --multi_person                     redirect eye contact for every detected face in each stream instead of a "
+      "single face (default 0), non-zero value to enable\n"
       "  --enable_look_away                 enables random look away to avoid staring (default 0), non-zero value to "
       "enable\n"
       "  --look_away_offset_max             maximum integer value of gaze offset angle (degrees) when lookaway is "
@@ -204,6 +207,7 @@ static int ParseMyArgs(int argc, char** argv) {
             GetFlagArgVal("log_level", arg, &FLAG_logLevel) ||                                //
             GetFlagArgVal("temporal", arg, &FLAG_temporal) ||                                 //
             GetFlagArgVal("eyesize_sensitivity", arg, &FLAG_eyeSizeSensitivity) ||            //
+            GetFlagArgVal("multi_person", arg, &FLAG_multiPerson) ||                          //
             GetFlagArgVal("enable_look_away", arg, &FLAG_enableLookAway) ||                   //
             GetFlagArgVal("look_away_offset_max", arg, &FLAG_lookAwayOffsetMax) ||            //
             GetFlagArgVal("look_away_interval_min", arg, &FLAG_lookAwayIntervalMin) ||        //
@@ -316,6 +320,7 @@ class EyeContactApp {
     // Set config
     BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(Temporal), FLAG_temporal));  // Set temporal
     BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(EyeSizeSensitivity), FLAG_eyeSizeSensitivity));
+    BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(MultiPerson), FLAG_multiPerson));
     BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(EnableLookAway), FLAG_enableLookAway));
     BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(LookAwayOffsetMax), FLAG_lookAwayOffsetMax));
     BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(LookAwayIntervalRange), FLAG_lookAwayIntervalRange));

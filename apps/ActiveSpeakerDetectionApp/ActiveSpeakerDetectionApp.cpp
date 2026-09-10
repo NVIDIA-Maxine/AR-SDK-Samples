@@ -27,11 +27,13 @@
 
 #include <algorithm>
 #include <deque>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <vector>
 
 #include "diarizationReader.h"
+#include "nlohmann/json.hpp"
 #include "nvAR.h"
 #include "nvARActiveSpeakerDetection.h"
 #include "nvAR_defs.h"
@@ -78,12 +80,16 @@ unsigned FLAG_logLevel = NVCV_LOG_ERROR;
 std::string FLAG_inVideo;
 std::vector<std::string> FLAG_inAudios;
 std::string FLAG_outVideo;
+std::string FLAG_outJson;
 std::string FLAG_modelPath;
 std::string FLAG_log;
 std::string FLAG_codec = "mp4v";   // FourCC for output video
 float FLAG_syncTolerance = -1.0f;  // [0, 1] to set; -1 = unset (use SDK default)
 unsigned FLAG_maxSyncFaces = 0;    // max faces for sync discrimination (0 = no limit)
 std::string FLAG_diarization;
+bool FLAG_enableVad = true;
+bool FLAG_filterSilent = false;
+bool FLAG_enableVaSmoothing = true;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 /// Types                                                                                                            ///
@@ -97,6 +103,7 @@ class App {
   NvCV_Status SetInputVideo(const std::string& file);
   NvCV_Status SetInputAudio(const std::string& file);
   NvCV_Status SetOutputVideo(const std::string& file);
+  NvCV_Status SetOutputJson(const std::string& file);
 
   NvCV_Status Init();
   NvCV_Status Run();
@@ -122,8 +129,10 @@ class App {
   cv::Mat m_imgOut;
 
   std::string m_outFile;
+  std::string m_outJsonFile;
   std::string m_inVideoFile;
   std::vector<std::string> m_inAudioFiles;
+  std::ofstream m_jsonOutputStream;
 
   // Audio data
   std::vector<std::vector<float>*> m_audioSamples;  // One vector per audio stream
@@ -149,10 +158,10 @@ class App {
   bool m_hasDiarization;
 
   // Batched parameters (single element for non-batched use)
-  uint32_t m_newShot;  // Input: shot change mode
-  uint32_t m_flush;    // Input: flush mode (not used yet)
-  uint32_t m_flagsVal; // Input: flags
-  uint32_t m_ready;    // Output: ready status
+  uint32_t m_newShot;   // Input: shot change mode
+  uint32_t m_flush;     // Input: flush mode (not used yet)
+  uint32_t m_flagsVal;  // Input: flags
+  uint32_t m_ready;     // Output: ready status
 
   // Frame caching for output synchronization
   std::deque<cv::Mat> m_frameCache;
@@ -171,13 +180,19 @@ static bool GetFlagArgVal(const char* flag, const char* arg, std::string* val);
 
 static bool GetFlagArgVal(const char* flag, const char* arg, bool* val);
 
+static bool GetFlagArgVal(const char* flag, const char* arg, bool* val, int* errs);
+
 static bool GetFlagArgVal(const char* flag, const char* arg, unsigned* val);
 
 static bool GetFlagArgVal(const char* flag, const char* arg, float* val);
 
 static bool GetFlagArgValAndSplit(const char* flag, const char* arg, std::vector<std::string>* vals);
 
+static nlohmann::json TrackingDataToJson(const NvAR_ActiveSpeakerTrackingData& tracking_data, unsigned int frame_idx);
+
 static int StringToFourcc(const std::string& str);
+
+static uint32_t GetSpeakerDetectionFlags(bool has_diarization);
 
 static void Usage();
 
@@ -191,6 +206,31 @@ static bool CheckResult(const NvCV_Status nvErr, const unsigned line) {
   if (NVCV_SUCCESS == nvErr) return true;
   std::cout << "ERROR: " << NvCV_GetErrorStringFromCode(nvErr) << ", line " << line << std::endl;
   return false;
+}
+
+static nlohmann::json TrackingDataToJson(const NvAR_ActiveSpeakerTrackingData& tracking_data,
+                                         const unsigned int frame_idx) {
+  nlohmann::json frame_json;
+  frame_json["frame_idx"] = frame_idx;
+  frame_json["detections"] = nlohmann::json::array();
+
+  for (unsigned int i = 0; i < tracking_data.num_boxes; ++i) {
+    const NvAR_SpeakerTrackingBBox& bbox = tracking_data.boxes[i];
+
+    nlohmann::json det_json;
+    det_json["bbox"]["x"] = bbox.bbox.x;
+    det_json["bbox"]["y"] = bbox.bbox.y;
+    det_json["bbox"]["w"] = bbox.bbox.width;
+    det_json["bbox"]["h"] = bbox.bbox.height;
+    det_json["track_id"] = bbox.tracking_id;
+    det_json["audio_id"] = bbox.audio_id;
+    det_json["detection_confidence"] = bbox.confidence;
+    det_json["is_speaking"] = bbox.is_speaking != 0;
+
+    frame_json["detections"].push_back(det_json);
+  }
+
+  return frame_json;
 }
 
 static bool GetFlagArgVal(const char* flag, const char* arg, const char** val) {
@@ -221,10 +261,27 @@ static bool GetFlagArgVal(const char* flag, const char* arg, bool* val) {
   const char* valStr;
   bool success = GetFlagArgVal(flag, arg, &valStr);
   if (success) {
-    *val = (valStr == NULL || strcasecmp(valStr, "true") == 0 || strcasecmp(valStr, "on") == 0 ||
-            strcasecmp(valStr, "yes") == 0 || strcasecmp(valStr, "1") == 0);
+    if (valStr == NULL || strcasecmp(valStr, "true") == 0 || strcasecmp(valStr, "on") == 0 ||
+        strcasecmp(valStr, "yes") == 0 || strcasecmp(valStr, "1") == 0) {
+      *val = true;
+    } else if (strcasecmp(valStr, "false") == 0 || strcasecmp(valStr, "off") == 0 || strcasecmp(valStr, "no") == 0 ||
+               strcasecmp(valStr, "0") == 0) {
+      *val = false;
+    } else {
+      success = false;
+    }
   }
   return success;
+}
+
+static bool GetFlagArgVal(const char* flag, const char* arg, bool* val, int* errs) {
+  const char* valStr;
+  if (!GetFlagArgVal(flag, arg, &valStr)) return false;
+  if (!GetFlagArgVal(flag, arg, val)) {
+    printf("ERROR: --%s expects true/false, on/off, yes/no, or 1/0; got \"%s\"\n", flag, valStr ? valStr : "");
+    ++(*errs);
+  }
+  return true;
 }
 
 static bool GetFlagArgVal(const char* flag, const char* arg, unsigned* val) {
@@ -272,6 +329,26 @@ static int StringToFourcc(const std::string& str) {
   return x.i;
 }
 
+static uint32_t GetSpeakerDetectionFlags(const bool has_diarization) {
+  uint32_t flags = NVARACTIVESPEAKERDETECTION_FLAG_DETECT_SHOT_CHANGE;
+  if (has_diarization) {
+    if (FLAG_enableVaSmoothing) {
+      flags |= NVARACTIVESPEAKERDETECTION_FLAG_ENABLE_VA_SMOOTHING_HIGH;
+    }
+  } else {
+    if (FLAG_enableVad) {
+      flags |= NVARACTIVESPEAKERDETECTION_FLAG_ENABLE_VAD;
+    }
+    if (FLAG_filterSilent) {
+      flags |= NVARACTIVESPEAKERDETECTION_FLAG_FILTER_SILENT_TRACKS;
+    }
+    if (FLAG_enableVaSmoothing) {
+      flags |= NVARACTIVESPEAKERDETECTION_FLAG_ENABLE_VA_SMOOTHING_LOW;
+    }
+  }
+  return flags;
+}
+
 static void Usage() {
   printf(
       "ActiveSpeakerDetectionApp <args...>\n"
@@ -282,13 +359,25 @@ static void Usage() {
       " --in_audios=<a0,a1,...>    comma-separated WAV paths (required). With --diarization, exactly one mix-down "
       "file is expected; logical channels are derived from diarization speaker IDs.\n"
       " --out_video=<path>         output video file path (default: activeSpeakerDetectionOutput.mp4)\n"
+      " --out_json=<path>          output JSONL file path (optional)\n"
       " --codec=<fourcc>           FOURCC for output video (default: mp4v; e.g. avc1 for H.264)\n"
       " --model_path=<path>        directory containing the TRT models (required)\n"
       " --log=<file>               log SDK errors to file, \"stderr\" or \"\" (default: stderr)\n"
       " --log_level=<N>            log level: {0, 1, 2, 3} = {FATAL, ERROR, WARNING, INFO} (default: 1)\n"
       " --sync_tolerance=<f>       min sync score [0, 1] to consider speaking (-1 = unset, use SDK default)\n"
       " --max_sync_faces=<N>       max faces for sync discrimination (default: 0 = no limit)\n"
-      " --diarization=<path>       path to diarization JSON file for active audio ID determination\n");
+      " --diarization=<path>       path to diarization JSON file for active audio ID determination\n"
+      " --enable_vad[=(true|false)] enable denoiser voice activity detection when silent-track filtering is disabled "
+      "(default: true)\n"
+      " --filter_silent[=(true|false)] filter candidate audio IDs using silent-track filtering instead of denoiser VAD "
+      "(default: false)\n"
+      " --enable_va_smoothing[=(true|false)] enable voice activity smoothing (default: true)\n"
+      "                            Denoiser VAD and silent-track filtering are mutually exclusive. To use silent-track "
+      "filtering,\n"
+      "                            pass --enable_vad=false --filter_silent=true.\n"
+      "                            Without diarization, denoiser VAD with LOW voice activity smoothing is enabled.\n"
+      "                            With diarization, no audio filtering is applied; HIGH voice activity smoothing is "
+      "used when enabled.\n");
 }
 
 static int ParseMyArgs(int argc, char** argv) {
@@ -298,19 +387,23 @@ static int ParseMyArgs(int argc, char** argv) {
     const char* arg = *argv;
     if (arg[0] != '-') {
       continue;
-    } else if ((arg[1] == '-') &&                                             //
-               (GetFlagArgVal("verbose", arg, &FLAG_verbose) ||               //
-                GetFlagArgVal("show", arg, &FLAG_show) ||                     //
-                GetFlagArgVal("in_video", arg, &FLAG_inVideo) ||              //
-                GetFlagArgValAndSplit("in_audios", arg, &FLAG_inAudios) ||    //
-                GetFlagArgVal("out_video", arg, &FLAG_outVideo) ||            //
-                GetFlagArgVal("codec", arg, &FLAG_codec) ||                   //
-                GetFlagArgVal("model_path", arg, &FLAG_modelPath) ||          //
-                GetFlagArgVal("log", arg, &FLAG_log) ||                       //
-                GetFlagArgVal("log_level", arg, &FLAG_logLevel) ||            //
-                GetFlagArgVal("sync_tolerance", arg, &FLAG_syncTolerance) ||  //
-                GetFlagArgVal("max_sync_faces", arg, &FLAG_maxSyncFaces) ||   //
-                GetFlagArgVal("diarization", arg, &FLAG_diarization))) {
+    } else if ((arg[1] == '-') &&                                                  //
+               (GetFlagArgVal("verbose", arg, &FLAG_verbose, &errs) ||             //
+                GetFlagArgVal("show", arg, &FLAG_show, &errs) ||                   //
+                GetFlagArgVal("in_video", arg, &FLAG_inVideo) ||                   //
+                GetFlagArgValAndSplit("in_audios", arg, &FLAG_inAudios) ||         //
+                GetFlagArgVal("out_video", arg, &FLAG_outVideo) ||                 //
+                GetFlagArgVal("out_json", arg, &FLAG_outJson) ||                   //
+                GetFlagArgVal("codec", arg, &FLAG_codec) ||                        //
+                GetFlagArgVal("model_path", arg, &FLAG_modelPath) ||               //
+                GetFlagArgVal("log", arg, &FLAG_log) ||                            //
+                GetFlagArgVal("log_level", arg, &FLAG_logLevel) ||                 //
+                GetFlagArgVal("sync_tolerance", arg, &FLAG_syncTolerance) ||       //
+                GetFlagArgVal("max_sync_faces", arg, &FLAG_maxSyncFaces) ||        //
+                GetFlagArgVal("diarization", arg, &FLAG_diarization) ||            //
+                GetFlagArgVal("enable_vad", arg, &FLAG_enableVad, &errs) ||        //
+                GetFlagArgVal("filter_silent", arg, &FLAG_filterSilent, &errs) ||  //
+                GetFlagArgVal("enable_va_smoothing", arg, &FLAG_enableVaSmoothing, &errs))) {
       continue;
     } else if (GetFlagArgVal("help", arg, &help)) {
       Usage();
@@ -413,6 +506,16 @@ NvCV_Status App::SetOutputVideo(const std::string& file) {
   return NVCV_SUCCESS;
 }
 
+NvCV_Status App::SetOutputJson(const std::string& file) {
+  m_outJsonFile = file;
+  m_jsonOutputStream.open(m_outJsonFile);
+  if (!m_jsonOutputStream.good()) {
+    std::cout << "ERROR: Could not open JSON output file: " << m_outJsonFile << std::endl;
+    return NVCV_ERR_WRITE;
+  }
+  return NVCV_SUCCESS;
+}
+
 NvCV_Status App::Init() {
   NvCV_Status err = NVCV_SUCCESS;
 
@@ -431,8 +534,8 @@ NvCV_Status App::Init() {
       BAIL(err, NVCV_ERR_PARSE);
     }
     if (m_audioSamples.size() != 1u) {
-      std::cerr << "ERROR: --diarization requires exactly one audio file in --in_audios, got "
-                << m_audioSamples.size() << std::endl;
+      std::cerr << "ERROR: --diarization requires exactly one audio file in --in_audios, got " << m_audioSamples.size()
+                << std::endl;
       BAIL(err, NVCV_ERR_PARAMETER);
     }
     m_hasDiarization = true;
@@ -477,11 +580,9 @@ NvCV_Status App::Init() {
   m_newShot = NVARACTIVESPEAKERDETECTION_DETECT_SHOT_CHANGE;
   m_flush = 0;
   m_ready = 0;
-  err = NvAR_SetU32Array(m_speakerDetectionHandle, NvAR_Parameter_Input(NewShot), &m_newShot, 1);
+  err = NvAR_SetU32(m_speakerDetectionHandle, NvAR_Parameter_Input(NewShot), m_newShot);
   BAIL_IF_ERR(err);
-  err = NvAR_SetU32Array(m_speakerDetectionHandle, NvAR_Parameter_Input(Flush), &m_flush, 1);
-  BAIL_IF_ERR(err);
-  err = NvAR_SetU32Array(m_speakerDetectionHandle, NvAR_Parameter_Output(Ready), &m_ready, 1);
+  err = NvAR_SetU32(m_speakerDetectionHandle, NvAR_Parameter_Input(Flush), m_flush);
   BAIL_IF_ERR(err);
 
   err = NvAR_GetU32(m_speakerDetectionHandle, NvAR_Parameter_Config(MaxNumOutputIdentities), &m_maxNumOutputIdentities);
@@ -497,9 +598,9 @@ NvCV_Status App::Init() {
   err = NvAR_SetU32(m_speakerDetectionHandle, NvAR_Parameter_Config(MaxSyncFaces), FLAG_maxSyncFaces);
   BAIL_IF_ERR(err);
 
-  m_flagsVal = m_hasDiarization ? 0u : NVARACTIVESPEAKERDETECTION_FLAG_FILTER_SILENT_TRACKS;
-  // NewShot API is still used for shot-change; no shot bits set here.
-  err = NvAR_SetU32Array(m_speakerDetectionHandle, NvAR_Parameter_Config(Flags), &m_flagsVal, 1);
+  // Diarization supplies active IDs directly; otherwise pass requested filtering flags through to SDK validation.
+  m_flagsVal = GetSpeakerDetectionFlags(m_hasDiarization);
+  err = NvAR_SetU32(m_speakerDetectionHandle, NvAR_Parameter_Config(Flags), m_flagsVal);
   BAIL_IF_ERR(err);
 
   if (FLAG_verbose) {
@@ -650,6 +751,11 @@ NvCV_Status App::Run() {
       }
     }
 
+    err = NvAR_SetU32(m_speakerDetectionHandle, NvAR_Parameter_Input(NewShot), m_newShot);
+    BAIL_IF_ERR(err);
+    err = NvAR_SetU32(m_speakerDetectionHandle, NvAR_Parameter_Input(Flush), m_flush);
+    BAIL_IF_ERR(err);
+
     // Set active audio IDs
     m_inputActiveAudioIds.active_audio_ids = m_activeAudioIds.data();
     m_inputActiveAudioIds.num_active_audio_ids = static_cast<uint32_t>(m_activeAudioIds.size());
@@ -670,6 +776,8 @@ NvCV_Status App::Run() {
     BAIL_IF_ERR(err);
 
     err = NvAR_CudaStreamSynchronize(m_cudaStream);
+    BAIL_IF_ERR(err);
+    err = NvAR_GetU32(m_speakerDetectionHandle, NvAR_Parameter_Output(Ready), &m_ready);
     BAIL_IF_ERR(err);
 
     // Cache output if ready
@@ -753,6 +861,13 @@ NvCV_Status App::Run() {
         }
       }
 
+      if (m_jsonOutputStream.is_open()) {
+        m_jsonOutputStream << TrackingDataToJson(cached_output, m_outputFrameCount) << '\n';
+        if (!m_jsonOutputStream.good()) {
+          BAIL(err, NVCV_ERR_WRITE);
+        }
+      }
+
       // Write output frame
       m_vidOut.write(m_imgOut);
 
@@ -790,6 +905,9 @@ NvCV_Status App::Run() {
   std::cout << "Processing complete!" << std::endl;
   std::cout << "Total frames processed: " << m_frameCount << std::endl;
   std::cout << "Output written to: " << m_outFile << std::endl;
+  if (!m_outJsonFile.empty()) {
+    std::cout << "Output JSON written to: " << m_outJsonFile << std::endl;
+  }
 
 bail:
   return err;
@@ -799,6 +917,7 @@ NvCV_Status App::Stop() {
   // Clean up
   if (m_vidOut.isOpened()) m_vidOut.release();
   if (m_vidIn.isOpened()) m_vidIn.release();
+  if (m_jsonOutputStream.is_open()) m_jsonOutputStream.close();
   if (FLAG_show) cv::destroyAllWindows();
 
   NvCVImage_Dealloc(&m_InputImageCpu);
@@ -854,6 +973,9 @@ int main(int argc, char** argv) {
       std::cout << "Input audio " << i << ": " << FLAG_inAudios[i] << std::endl;
     }
     std::cout << "Output video: " << FLAG_outVideo << std::endl;
+    if (!FLAG_outJson.empty()) {
+      std::cout << "Output JSON: " << FLAG_outJson << std::endl;
+    }
     std::cout << "Model path: " << FLAG_modelPath << std::endl;
   }
 
@@ -870,13 +992,22 @@ int main(int argc, char** argv) {
   err = app.SetOutputVideo(FLAG_outVideo);
   BAIL_IF_ERR(err);
 
+  if (!FLAG_outJson.empty()) {
+    err = app.SetOutputJson(FLAG_outJson);
+    BAIL_IF_ERR(err);
+  }
+
   // Initialize and run
   err = app.Init();
   BAIL_IF_ERR(err);
   err = app.Run();
   BAIL_IF_ERR(err);
 
-bail:
-  err = app.Stop();
+bail: {
+  const NvCV_Status stop_err = app.Stop();
+  if (err == NVCV_SUCCESS) {
+    err = stop_err;
+  }
+}
   return static_cast<int>(err);
 }

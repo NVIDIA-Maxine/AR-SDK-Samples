@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2020-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2020-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
@@ -73,10 +73,17 @@ FaceEngine::Err FaceEngine::createFaceDetectionFeature(const char* modelPath, CU
     BAIL_IF_NVERR(nvErr, err, FaceEngine::Err::errParameter);
   }
 
-  nvErr = NvAR_SetCudaStream(faceDetectHandle, NvAR_Parameter_Config(CUDAStream), str);
+  nvErr = NvAR_SetU32(faceDetectHandle, NvAR_Parameter_Config(Temporal), (bStabilizeFace ? -1 : 0));
   BAIL_IF_NVERR(nvErr, err, FaceEngine::Err::errParameter);
 
-  nvErr = NvAR_SetU32(faceDetectHandle, NvAR_Parameter_Config(Temporal), (bStabilizeFace ? -1 : 0));
+  if (!cacheDir.empty()) {
+    nvErr = NvAR_SetString(faceDetectHandle, NvAR_Parameter_Config(ModelCacheDir), cacheDir.c_str());
+    BAIL_IF_NVERR(nvErr, err, FaceEngine::Err::errParameter);
+  }
+  nvErr = NvAR_SetU32(faceDetectHandle, NvAR_Parameter_Config(ModelCacheMode), cacheMode);
+  BAIL_IF_NVERR(nvErr, err, FaceEngine::Err::errParameter);
+
+  nvErr = NvAR_SetCudaStream(faceDetectHandle, NvAR_Parameter_Config(CUDAStream), str);
   BAIL_IF_NVERR(nvErr, err, FaceEngine::Err::errParameter);
 
   nvErr = NvAR_Load(faceDetectHandle);
@@ -104,6 +111,13 @@ FaceEngine::Err FaceEngine::createLandmarkDetectionFeature(const char* modelPath
     BAIL_IF_NVERR(nvErr, err, FaceEngine::Err::errParameter);
   }
 
+  if (!cacheDir.empty()) {
+    nvErr = NvAR_SetString(landmarkDetectHandle, NvAR_Parameter_Config(ModelCacheDir), cacheDir.c_str());
+    BAIL_IF_NVERR(nvErr, err, FaceEngine::Err::errParameter);
+  }
+  nvErr = NvAR_SetU32(landmarkDetectHandle, NvAR_Parameter_Config(ModelCacheMode), cacheMode);
+  BAIL_IF_NVERR(nvErr, err, FaceEngine::Err::errParameter);
+
   nvErr = NvAR_SetCudaStream(landmarkDetectHandle, NvAR_Parameter_Config(CUDAStream), str);
   BAIL_IF_NVERR(nvErr, err, FaceEngine::Err::errParameter);
 
@@ -129,8 +143,9 @@ bail:
 FaceEngine::Err FaceEngine::initFeatureIOParams() {
   FaceEngine::Err err = FaceEngine::Err::errNone;
 
+  const unsigned input_mem_space = bUsePinnedMemory ? NVCV_CPU_PINNED : NVCV_GPU;
   NvCV_Status cvErr = NvCVImage_Alloc(&inputImageBuffer, input_image_width, input_image_height, NVCV_BGR, NVCV_U8,
-                                      NVCV_CHUNKY, NVCV_GPU, 1);
+                                      NVCV_CHUNKY, input_mem_space, 1);
 
   BAIL_IF_NVERR(cvErr, err, FaceEngine::Err::errInitialization);
   if (appMode == faceDetection) {
@@ -489,12 +504,14 @@ FaceEngine::Err FaceEngine::findLargestFaceBox(NvAR_Rect& faceBox, int variant) 
 }
 
 FaceEngine::Err FaceEngine::acquireFaceBox(cv::Mat& src, NvAR_Rect& faceBox, int variant) {
-  NvCVImage fxSrcChunkyCPU;
-  (void)NVWrapperForCVMat(&src, &fxSrcChunkyCPU);
-  NvCV_Status cvErr = NvCVImage_Transfer(&fxSrcChunkyCPU, &inputImageBuffer, 1.0f, stream, &tmpImage);
+  if (!bUsePinnedMemory) {
+    NvCVImage fxSrcChunkyCPU;
+    (void)NVWrapperForCVMat(&src, &fxSrcChunkyCPU);
+    NvCV_Status cvErr = NvCVImage_Transfer(&fxSrcChunkyCPU, &inputImageBuffer, 1.0f, stream, &tmpImage);
 
-  if (NVCV_SUCCESS != cvErr) {
-    return FaceEngine::Err::errRun;
+    if (NVCV_SUCCESS != cvErr) {
+      return FaceEngine::Err::errRun;
+    }
   }
   FaceEngine::Err nv_err = findLargestFaceBox(faceBox, variant);
   
@@ -502,12 +519,14 @@ FaceEngine::Err FaceEngine::acquireFaceBox(cv::Mat& src, NvAR_Rect& faceBox, int
 }
 
 FaceEngine::Err FaceEngine::acquireFaceBoxAndLandmarks(cv::Mat& src, NvAR_Point2f* refMarks, NvAR_Rect& faceBox, int /*variant*/) {
-  NvCVImage fxSrcChunkyCPU;
-  (void)NVWrapperForCVMat(&src, &fxSrcChunkyCPU);
-  NvCV_Status cvErr = NvCVImage_Transfer(&fxSrcChunkyCPU, &inputImageBuffer, 1.0f, stream, &tmpImage);
+  if (!bUsePinnedMemory) {
+    NvCVImage fxSrcChunkyCPU;
+    (void)NVWrapperForCVMat(&src, &fxSrcChunkyCPU);
+    NvCV_Status cvErr = NvCVImage_Transfer(&fxSrcChunkyCPU, &inputImageBuffer, 1.0f, stream, &tmpImage);
 
-  if (NVCV_SUCCESS != cvErr) {
-    return FaceEngine::Err::errRun;
+    if (NVCV_SUCCESS != cvErr) {
+      return FaceEngine::Err::errRun;
+    }
   }
 
   FaceEngine::Err nv_err = findLandmarks();
@@ -521,6 +540,8 @@ FaceEngine::Err FaceEngine::acquireFaceBoxAndLandmarks(cv::Mat& src, NvAR_Point2
 }
 
 void FaceEngine::setFaceStabilization(bool _bStabilizeFace) { bStabilizeFace = _bStabilizeFace; }
+
+void FaceEngine::setUsePinnedMemory(bool _bUsePinnedMemory) { bUsePinnedMemory = _bUsePinnedMemory; }
 
 FaceEngine::Err FaceEngine::setNumLandmarks(int n) {
   FaceEngine::Err err = errNone;

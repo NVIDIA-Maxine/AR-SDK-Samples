@@ -31,12 +31,15 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <ctime>
-#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
+#include <vector>
 
+#include "asdReader.h"
 #include "nvAR.h"
 #include "nvARLipSync.h"
 #include "nvAR_defs.h"
@@ -77,6 +80,7 @@ unsigned      FLAG_logLevel = NVCV_LOG_ERROR;
 double        FLAG_bypassFactor = 0.0f;
 std::string   FLAG_inVid,
               FLAG_inAudio,
+              FLAG_inAsd,
               FLAG_outFile,
               FLAG_modelPath,
               FLAG_extendVideo = kExtendOff,
@@ -136,6 +140,7 @@ static void Usage() {
       " --codec=<fourcc>                      FOURCC code for the desired codec (default H264)\n"
       " --in_video=<file>                     specify the input video file\n"
       " --in_audio=<file>                     specify the input audio file.\n"
+      " --in_asd=<file>                       specify ActiveSpeakerDetectionApp JSONL regions\n"
       " --roi_rect=<x,y,w,h>                  specify the region of interest rectangle as x,y,width,height (no space "
       "allowed after comma) \n"
       " --roi_skip_fd[=(true|false)]          specify true to skip face detection and use the ROI rectangle as the "
@@ -285,6 +290,7 @@ static int ParseMyArgs(int argc, char** argv) {
                 GetFlagArgVal("log_level", arg, &FLAG_logLevel) ||                     //
                 GetFlagArgVal("in_video", arg, &FLAG_inVid) ||                         //
                 GetFlagArgVal("in_audio", arg, &FLAG_inAudio) ||                       //
+                GetFlagArgVal("in_asd", arg, &FLAG_inAsd) ||                           //
                 GetFlagArgVal("out", arg, &FLAG_outFile) ||                            //
                 GetFlagArgVal("extend_short_video", arg, &FLAG_extendVideo) ||         //
                 GetFlagArgVal("extend_short_audio", arg, &FLAG_extendAudio) ||         //
@@ -366,6 +372,7 @@ class App {
   ~App();
   Err CreateEffect();
   Err InitOfflineMode();
+  Err ReadActiveSpeakerDetectionFile();
   Err InitOutput();
   Err ProcessOutputVideo();
   Err Run();
@@ -388,6 +395,7 @@ class App {
   cv::VideoWriter m_genVideo{};  // output video file
   unsigned m_srcWidth, m_srcHeight;
   unsigned m_frameCount;
+  std::vector<std::vector<NvAR_LipSyncRegion>> m_lipSyncRegions;
 
   // Output values for debugging.
   NvAR_LipSyncActivation m_lipSyncActivation = {};
@@ -467,6 +475,7 @@ App::Err App::InitOfflineMode() {
   m_srcWidth = (unsigned)m_cap.get(CV_CAP_PROP_FRAME_WIDTH);
   m_srcHeight = (unsigned)m_cap.get(CV_CAP_PROP_FRAME_HEIGHT);
   m_fps = m_cap.get(CV_CAP_PROP_FPS);
+  m_frameCount = static_cast<unsigned>(m_cap.get(CV_CAP_PROP_FRAME_COUNT));
 
   if (m_fps > kMaxFPS + kFPSTolerance) {
     printf("ERROR: Unsupported FPS %f in source video file \"%s\" \n", m_fps, FLAG_inVid.c_str());
@@ -482,6 +491,19 @@ App::Err App::InitOfflineMode() {
   if (m_srcHeight < 360) {
     printf("WARNING: Low resolution (%u x %u) source video file \"%s\" \n", m_srcWidth, m_srcHeight,
            FLAG_inVid.c_str());
+  }
+
+  return Err::errNone;
+}
+
+App::Err App::ReadActiveSpeakerDetectionFile() {
+  NvCV_Status err = NVCV_SUCCESS;
+  std::string asd_error_message;
+
+  err = ReadActiveSpeakerDetectionAsLipSyncRegions(FLAG_inAsd, m_frameCount, &m_lipSyncRegions, &asd_error_message);
+  if (err != NVCV_SUCCESS) {
+    printf("ERROR: %s\n", (asd_error_message.empty() ? NvCV_GetErrorStringFromCode(err) : asd_error_message.c_str()));
+    return Err::errSourceFile;
   }
 
   return Err::errNone;
@@ -530,6 +552,11 @@ App::Err App::Run(void) {
   NvCVImage c_src, g_src, tmp;
   NvAR_LipSyncRegion lip_sync_region = {};
   NvAR_LipSyncRegionData lip_sync_region_data = {};
+
+  if (!FLAG_inAsd.empty()) {
+    app_err = ReadActiveSpeakerDetectionFile();
+    if (app_err != errNone) return app_err;
+  }
 
   NvAR_Rect roi = {0.0f, 0.0f, 0.0f, 0.0f};
   if (!FLAG_roiRect.empty()) {
@@ -711,7 +738,19 @@ App::Err App::Run(void) {
       end_frame_index = input_frame_index + init_latency_frame_cnt;
     }
 
-    if (FLAG_bypassFactor != 0 || (roi.width > 0 && roi.height > 0)) {
+    if (!FLAG_inAsd.empty() && got_video_frame) {
+      if (input_frame_index >= m_lipSyncRegions.size()) {
+        std::cerr << "ERROR: No ASD regions are available for video frame " << input_frame_index << std::endl;
+        return errRead;
+      }
+      std::vector<NvAR_LipSyncRegion>& frame_regions = m_lipSyncRegions[input_frame_index];
+      lip_sync_region_data = frame_regions.empty() ? NvAR_LipSyncRegionData{nullptr, 0}
+                                                   : NvAR_LipSyncRegionData{frame_regions.data(),
+                                                                            static_cast<uint8_t>(frame_regions.size())};
+      RETURN_APPERR_IF_NVERR(err = NvAR_SetObject(m_lipSyncHandle, NvAR_Parameter_Input(LipSyncRegionData),
+                                                  &lip_sync_region_data, sizeof(lip_sync_region_data)),
+                             errSDK);
+    } else if (FLAG_inAsd.empty() && (FLAG_bypassFactor != 0 || (roi.width > 0 && roi.height > 0))) {
       lip_sync_region.bypass = FLAG_bypassFactor;
       lip_sync_region.region_type = static_cast<int>(FLAG_roiSkipFaceDetect);
       lip_sync_region.bbox = roi;
@@ -878,6 +917,16 @@ int main(int argc, char** argv) {
     printf("ERROR: %s, please specify source audio file using --in_audio\n", app.ErrorStringFromCode(app_err));
     goto bail;
   }
+
+  if (!FLAG_inAsd.empty() &&
+      (!FLAG_roiRect.empty() || FLAG_roiSkipFaceDetect || FLAG_bypassFactor != 0.0 || FLAG_extendVideo != kExtendOff)) {
+    app_err = App::errParameter;
+    printf(
+        "ERROR: --in_asd cannot be combined with --roi_rect, enabled --roi_skip_fd, nonzero --bypass_factor, or "
+        "--extend_short_video\n");
+    goto bail;
+  }
+
   app_err = app.InitOfflineMode();
   BAIL_IF_ERR(app_err);
 

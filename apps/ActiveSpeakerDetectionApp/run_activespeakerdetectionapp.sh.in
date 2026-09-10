@@ -2,10 +2,50 @@
 
 . ./setup_env.sh
 
+# Default output files. If the user overrides --out_video / --out_json on the
+# command line, pick up the last-wins value so we can verify the correct paths
+# after the app exits.
+OUT_VIDEO=activeSpeakerDetectionOutput.mp4
+OUT_JSON=
+
+for arg in "$@"
+do
+    case "$arg" in
+        --out_video=*) OUT_VIDEO="${arg#--out_video=}";;
+        --out_json=*)  OUT_JSON="${arg#--out_json=}";;
+    esac
+done
+
+check_output() {
+    if [ ! -f "$1" ]; then
+        echo "Error: expected output file \"$1\" was not created."
+        return 1
+    fi
+    if [ ! -s "$1" ]; then
+        echo "Error: expected output file \"$1\" was created but is empty."
+        return 1
+    fi
+    size=$(wc -c < "$1" | tr -d ' ')
+    echo "Output file \"$1\" successfully created (${size} bytes)."
+    return 0
+}
+
 ActiveSpeakerDetectionApp \
   --model_path=$_ARSDK_MODELS \
   --in_video=activeSpeakerDetectionSampleVideo.mp4 \
   --in_audios=activeSpeakerDetectionSampleAudio0.wav,activeSpeakerDetectionSampleAudio1.wav \
-  --out_video=activeSpeakerDetectionOutput.mp4 \
+  --out_video="$OUT_VIDEO" \
   --verbose \
   "$@"
+status=$?
+if [ $status -ne 0 ]; then
+    echo "Error: ActiveSpeakerDetectionApp failed with exit code $status"
+    exit $status
+fi
+
+check_output "$OUT_VIDEO" || exit 1
+if [ -n "$OUT_JSON" ]; then
+    check_output "$OUT_JSON" || exit 1
+fi
+
+echo "Success: all expected output files were generated."

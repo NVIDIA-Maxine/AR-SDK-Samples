@@ -1,0 +1,55 @@
+#!/bin/sh
+
+. ./setup_env.sh
+
+# Default output file. If the user overrides --out_file / --out / --out_json on
+# the command line, capture the last-wins value so we can verify the correct
+# paths after the app exits.
+OUT_FILE=./bodypose3d_out.mp4
+OUT_JSON=
+
+for arg in "$@"
+do
+    case "$arg" in
+        --out_file=*) OUT_FILE="${arg#--out_file=}";;
+        --out=*)      OUT_FILE="${arg#--out=}";;
+        --out_json=*) OUT_JSON="${arg#--out_json=}";;
+    esac
+done
+
+check_output() {
+    if [ ! -f "$1" ]; then
+        echo "Error: expected output file \"$1\" was not created."
+        return 1
+    fi
+    if [ ! -s "$1" ]; then
+        echo "Error: expected output file \"$1\" was created but is empty."
+        return 1
+    fi
+    size=$(wc -c < "$1" | tr -d ' ')
+    echo "Output file \"$1\" successfully created (${size} bytes)."
+    return 0
+}
+
+# 2D + 3D keypoints driven by pre-tracked bboxes from file.
+BodyPose3DApp \
+    --model_path=$_ARSDK_MODELS \
+    --in_file=3DBPSampleTrackedBBoxes.mp4 \
+    --input_tracking_bboxes=3DBPSampleTrackedBBoxes.txt \
+    --out_file="$OUT_FILE" \
+    "$@"
+status=$?
+if [ $status -ne 0 ]; then
+    echo "Error: BodyPose3DApp failed with exit code $status"
+    exit $status
+fi
+
+check_output "$OUT_FILE" || exit 1
+if [ -n "$OUT_JSON" ]; then
+    check_output "$OUT_JSON" || exit 1
+fi
+
+echo "Success: all expected output files were generated."
+
+# Example: 2D mode 
+# BodyPose3DApp --model_path=$_ARSDK_MODELS --in_file=3DBPSampleTrackedBBoxes.mp4 --input_tracking_bboxes=3DBPSampleTrackedBBoxes.txt --mode=0 --out_file=./bodypose2d_out.mp4

@@ -25,11 +25,14 @@
 #include <string.h>
 
 #include <deque>
+#include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "batchUtilities.h"
 #include "diarizationReader.h"
+#include "nlohmann/json.hpp"
 #include "nvAR.h"
 #include "nvARActiveSpeakerDetection.h"
 #include "nvCVOpenCV.h"
@@ -59,12 +62,16 @@ std::string FLAG_outputCodec = "mp4v";
 std::string FLAG_outputFormat = "mp4";
 std::string FLAG_log = "stderr";
 bool FLAG_multiview = false;
+std::vector<std::string> FLAG_outJsonFiles;
 std::vector<std::string> FLAG_srcVideoFiles;
 std::vector<std::vector<std::string>> FLAG_srcAudioFilesPerVideo;
 uint32_t FLAG_logLevel = NVCV_LOG_ERROR;
 float FLAG_syncTolerance = -1.0f;                // [0, 1] to set; -1 = unset (use feature default)
 uint32_t FLAG_maxSyncFaces = 0;                  // max faces for sync discrimination (0 = no limit)
 std::vector<std::string> FLAG_diarizationFiles;  // One per video stream
+bool FLAG_enableVad = true;
+bool FLAG_filterSilent = false;
+bool FLAG_enableVaSmoothing = true;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Static function declarations                                                                                       //
@@ -73,11 +80,14 @@ std::vector<std::string> FLAG_diarizationFiles;  // One per video stream
 static bool GetFlagArgVal(const char* flag, const char* arg, const char** val);
 static bool GetFlagArgVal(const char* flag, const char* arg, std::string* val);
 static bool GetFlagArgVal(const char* flag, const char* arg, bool* val);
+static bool GetFlagArgVal(const char* flag, const char* arg, bool* val, int* errs);
 static bool GetFlagArgVal(const char* flag, const char* arg, int64_t* val);
 static bool GetFlagArgVal(const char* flag, const char* arg, uint32_t* val);
 static bool GetFlagArgVal(const char* flag, const char* arg, float* val);
 static bool GetFlagArgValAndSplit(const char* flag, const char* arg, std::vector<std::string>* vals);
 static bool GetFlagArgValAndSplitNested(const char* flag, const char* arg, std::vector<std::vector<std::string>>* vals);
+static nlohmann::json TrackingDataToJson(const NvAR_ActiveSpeakerTrackingData& tracking_data, uint32_t frame_idx);
+static uint32_t GetSpeakerDetectionFlags(bool has_diarization);
 static void Usage();
 static int32_t StringToFourcc(const std::string& str);
 static int ParseMyArgs(int argc, char** argv);
@@ -95,9 +105,11 @@ class App {
   NvCV_Status OpenInputVideo();
   NvCV_Status OpenInputAudio();
   NvCV_Status OpenOutputVideo();
+  NvCV_Status OpenOutputJson();
   NvCV_Status Run();
   NvCV_Status CloseInputVideo();
   NvCV_Status CloseOutputVideo();
+  NvCV_Status CloseOutputJson();
 
  private:
   NvCV_Status InitTriton();
@@ -106,6 +118,7 @@ class App {
   NvCV_Status ReleaseStream(uint32_t n);
   NvCV_Status AllocateBuffers();
   NvCV_Status SetParameters();
+  NvCV_Status BindStateParameters(uint32_t batch_index, uint32_t video_idx);
 
   // Triton connection
   std::string m_effectName;
@@ -121,6 +134,7 @@ class App {
   // Video I/O
   std::vector<cv::VideoCapture> m_videoCaptures;
   std::vector<cv::VideoWriter> m_videoWriters;
+  std::vector<std::ofstream> m_jsonOutputStreams;
   uint32_t m_srcVideoWidth;
   uint32_t m_srcVideoHeight;
   float m_videoFps;
@@ -155,17 +169,10 @@ class App {
   std::vector<uint32_t> m_newShotBatched;  // Input: shot change mode per video stream
   std::vector<uint32_t> m_flushBatched;    // Input: flush mode per video stream
   std::vector<uint32_t> m_flagsBatched;    // Input: flags per video stream
-  std::vector<uint32_t> m_readyBatched;    // Output: ready status per video stream
 
-  // Batch-position-indexed arrays for remapping (indexed by batch position)
-  // These get populated before each NvAR_Run call with data from the active video streams
-  std::vector<NvAR_AudioFrameData> m_batchAudioFrameData;                 // Audio data at batch positions
-  std::vector<NvAR_ActiveAudioIds> m_batchActiveAudioIds;                 // Active audio IDs at batch positions
-  std::vector<std::vector<uint32_t>> m_batchActiveAudioIdsArrays;         // Storage for active audio ID arrays
+  // Batch-position-indexed output arrays.
   std::vector<NvAR_ActiveSpeakerTrackingData> m_batchOutputTrackingData;  // Output at batch positions
   std::vector<std::vector<NvAR_SpeakerTrackingBBox>> m_batchOutputBoxes;  // Output boxes at batch positions
-  std::vector<uint32_t> m_batchNewShot;                                   // New shot flags at batch positions
-  std::vector<uint32_t> m_batchFlush;                                     // Flush flags at batch positions
   std::vector<uint32_t> m_batchReady;                                     // Ready flags at batch positions
 
   // Frame caching for output synchronization (per video stream)
@@ -196,6 +203,31 @@ static bool GetFlagArgVal(const char* flag, const char* arg, const char** val) {
   return true;
 }
 
+static nlohmann::json TrackingDataToJson(const NvAR_ActiveSpeakerTrackingData& tracking_data,
+                                         const uint32_t frame_idx) {
+  nlohmann::json frame_json;
+  frame_json["frame_idx"] = frame_idx;
+  frame_json["detections"] = nlohmann::json::array();
+
+  for (uint32_t i = 0; i < tracking_data.num_boxes; ++i) {
+    const NvAR_SpeakerTrackingBBox& bbox = tracking_data.boxes[i];
+
+    nlohmann::json det_json;
+    det_json["bbox"]["x"] = bbox.bbox.x;
+    det_json["bbox"]["y"] = bbox.bbox.y;
+    det_json["bbox"]["w"] = bbox.bbox.width;
+    det_json["bbox"]["h"] = bbox.bbox.height;
+    det_json["track_id"] = bbox.tracking_id;
+    det_json["audio_id"] = bbox.audio_id;
+    det_json["detection_confidence"] = bbox.confidence;
+    det_json["is_speaking"] = bbox.is_speaking != 0;
+
+    frame_json["detections"].push_back(det_json);
+  }
+
+  return frame_json;
+}
+
 static bool GetFlagArgVal(const char* flag, const char* arg, std::string* val) {
   const char* valStr;
   if (!GetFlagArgVal(flag, arg, &valStr)) return false;
@@ -207,10 +239,27 @@ static bool GetFlagArgVal(const char* flag, const char* arg, bool* val) {
   const char* valStr;
   bool success = GetFlagArgVal(flag, arg, &valStr);
   if (success) {
-    *val = (valStr == NULL || strcasecmp(valStr, "true") == 0 || strcasecmp(valStr, "on") == 0 ||
-            strcasecmp(valStr, "yes") == 0 || strcasecmp(valStr, "1") == 0);
+    if (valStr == NULL || strcasecmp(valStr, "true") == 0 || strcasecmp(valStr, "on") == 0 ||
+        strcasecmp(valStr, "yes") == 0 || strcasecmp(valStr, "1") == 0) {
+      *val = true;
+    } else if (strcasecmp(valStr, "false") == 0 || strcasecmp(valStr, "off") == 0 || strcasecmp(valStr, "no") == 0 ||
+               strcasecmp(valStr, "0") == 0) {
+      *val = false;
+    } else {
+      success = false;
+    }
   }
   return success;
+}
+
+static bool GetFlagArgVal(const char* flag, const char* arg, bool* val, int* errs) {
+  const char* valStr;
+  if (!GetFlagArgVal(flag, arg, &valStr)) return false;
+  if (!GetFlagArgVal(flag, arg, val)) {
+    printf("ERROR: --%s expects true/false, on/off, yes/no, or 1/0; got \"%s\"\n", flag, valStr ? valStr : "");
+    ++(*errs);
+  }
+  return true;
 }
 
 static bool GetFlagArgVal(const char* flag, const char* arg, int64_t* val) {
@@ -282,6 +331,26 @@ static bool GetFlagArgValAndSplitNested(const char* flag, const char* arg,
   return true;
 }
 
+static uint32_t GetSpeakerDetectionFlags(const bool has_diarization) {
+  uint32_t flags = NVARACTIVESPEAKERDETECTION_FLAG_DETECT_SHOT_CHANGE;
+  if (has_diarization) {
+    if (FLAG_enableVaSmoothing) {
+      flags |= NVARACTIVESPEAKERDETECTION_FLAG_ENABLE_VA_SMOOTHING_HIGH;
+    }
+  } else {
+    if (FLAG_enableVad) {
+      flags |= NVARACTIVESPEAKERDETECTION_FLAG_ENABLE_VAD;
+    }
+    if (FLAG_filterSilent) {
+      flags |= NVARACTIVESPEAKERDETECTION_FLAG_FILTER_SILENT_TRACKS;
+    }
+    if (FLAG_enableVaSmoothing) {
+      flags |= NVARACTIVESPEAKERDETECTION_FLAG_ENABLE_VA_SMOOTHING_LOW;
+    }
+  }
+  return flags;
+}
+
 static void Usage() {
   printf(
       "ActiveSpeakerDetectionTritonClientApp [flags ...]\n"
@@ -292,6 +361,8 @@ static void Usage() {
       "memory (default: false)\n"
       "  --output_name_tag=<string>         A string appended to each input video file to create the corresponding "
       "output file name (default: \"output\")\n"
+      "  --out_json=<j0,j1,...>             Comma separated list of JSONL output files. If specified, one path per\n"
+      "                                        source video is required.\n"
       "  --output_codec=<fourcc>            FourCC code for the desired codec (default: \"mp4v\" -- MPEG-4)\n"
       "  --output_format=<format>           Format of the output video (default: \"mp4\")\n"
       "  --log=<file>                       Log SDK errors to a file, \"stderr\" or \"\" (default: stderr)\n"
@@ -306,6 +377,16 @@ static void Usage() {
       "  --sync_tolerance=<f>               Min sync score [0, 1] to consider speaking (-1 = unset, use SDK default)\n"
       "  --max_sync_faces=<N>               Max faces for sync discrimination (default: 0 = no limit)\n"
       "  --diarization=<d0,d1,...>          Comma separated list of diarization JSON files (one per video)\n"
+      "  --enable_vad[=(true|false)]        Enable denoiser voice activity detection when silent-track filtering is\n"
+      "                                        disabled (default: true)\n"
+      "  --filter_silent[=(true|false)]     Filter candidate audio IDs using silent-track filtering instead of\n"
+      "                                        denoiser VAD (default: false)\n"
+      "  --enable_va_smoothing[=(true|false)] Enable voice activity smoothing (default: true)\n"
+      "                                        Denoiser VAD and silent-track filtering are mutually exclusive. To use\n"
+      "                                        silent-track filtering, pass --enable_vad=false --filter_silent=true.\n"
+      "                                        Without diarization, denoiser VAD with LOW voice activity smoothing is\n"
+      "                                        enabled. With diarization, no audio filtering is applied; HIGH voice\n"
+      "                                        activity smoothing is used when enabled.\n"
       "  --multiview[=(true|false)]         Enable cross-stream face identification with consistent tracking IDs\n"
       "                                        across all camera streams (default: false)\n"
       "  --help                             Print out this message\n");
@@ -327,23 +408,28 @@ static int ParseMyArgs(int argc, char** argv) {
     bool help;
     const char* arg = *argv;
     if (arg[0] == '-') {
-      if (arg[1] == '-') {                                                 // double-dash
-        if (GetFlagArgVal("verbose", arg, &FLAG_verbose) ||                //
-            GetFlagArgVal("url", arg, &FLAG_tritonURL) ||                  //
-            GetFlagArgVal("grpc", arg, &FLAG_useTritonGRPC) ||             //
-            GetFlagArgVal("output_name_tag", arg, &FLAG_outputNameTag) ||  //
-            GetFlagArgVal("log", arg, &FLAG_log) ||                        //
-            GetFlagArgVal("output_codec", arg, &FLAG_outputCodec) ||       //
-            GetFlagArgVal("output_format", arg, &FLAG_outputFormat) ||     //
-            GetFlagArgVal("log_level", arg, &FLAG_logLevel) ||             //
-            GetFlagArgVal("sync_tolerance", arg, &FLAG_syncTolerance) ||   //
-            GetFlagArgVal("max_sync_faces", arg, &FLAG_maxSyncFaces) ||    //
-            GetFlagArgVal("multiview", arg, &FLAG_multiview)) {
+      if (arg[1] == '-') {                                                                // double-dash
+        if (GetFlagArgVal("verbose", arg, &FLAG_verbose, &errs) ||                        //
+            GetFlagArgVal("url", arg, &FLAG_tritonURL) ||                                 //
+            GetFlagArgVal("grpc", arg, &FLAG_useTritonGRPC, &errs) ||                     //
+            GetFlagArgVal("output_name_tag", arg, &FLAG_outputNameTag) ||                 //
+            GetFlagArgVal("log", arg, &FLAG_log) ||                                       //
+            GetFlagArgVal("output_codec", arg, &FLAG_outputCodec) ||                      //
+            GetFlagArgVal("output_format", arg, &FLAG_outputFormat) ||                    //
+            GetFlagArgVal("log_level", arg, &FLAG_logLevel) ||                            //
+            GetFlagArgVal("sync_tolerance", arg, &FLAG_syncTolerance) ||                  //
+            GetFlagArgVal("max_sync_faces", arg, &FLAG_maxSyncFaces) ||                   //
+            GetFlagArgVal("enable_vad", arg, &FLAG_enableVad, &errs) ||                   //
+            GetFlagArgVal("filter_silent", arg, &FLAG_filterSilent, &errs) ||             //
+            GetFlagArgVal("enable_va_smoothing", arg, &FLAG_enableVaSmoothing, &errs) ||  //
+            GetFlagArgVal("multiview", arg, &FLAG_multiview, &errs)) {
           continue;
         } else if (GetFlagArgVal("help", arg, &help)) {
           Usage();
           errs = 1;
         } else if (GetFlagArgValAndSplit("src_videos", arg, &FLAG_srcVideoFiles)) {
+          continue;
+        } else if (GetFlagArgValAndSplit("out_json", arg, &FLAG_outJsonFiles)) {
           continue;
         } else if (GetFlagArgValAndSplit("diarization", arg, &FLAG_diarizationFiles)) {
           continue;
@@ -397,6 +483,7 @@ App::~App() {
   // Close video/audio resources
   CloseInputVideo();
   CloseOutputVideo();
+  CloseOutputJson();
 }
 
 NvCV_Status App::InitTriton() {
@@ -503,21 +590,12 @@ NvCV_Status App::AllocateBuffers() {
   // Initialize batched parameters (indexed by video stream)
   m_newShotBatched.resize(m_numVideoStreams, NVARACTIVESPEAKERDETECTION_DETECT_SHOT_CHANGE);
   m_flushBatched.resize(m_numVideoStreams, 0);
-  m_readyBatched.resize(m_numVideoStreams, 0);
 
   // Initialize batch-position-indexed arrays
-  m_batchAudioFrameData.resize(m_numVideoStreams);
-  m_batchActiveAudioIds.resize(m_numVideoStreams);
-  m_batchActiveAudioIdsArrays.resize(m_numVideoStreams);
   m_batchOutputTrackingData.resize(m_numVideoStreams);
   m_batchOutputBoxes.resize(m_numVideoStreams);
-  m_batchNewShot.resize(m_numVideoStreams);
-  m_batchFlush.resize(m_numVideoStreams);
   m_batchReady.resize(m_numVideoStreams);
   for (uint32_t i = 0; i < m_numVideoStreams; ++i) {
-    m_batchActiveAudioIdsArrays[i].resize(m_maxAudioStreamsPerVideo);
-    m_batchActiveAudioIds[i].active_audio_ids = m_batchActiveAudioIdsArrays[i].data();
-    m_batchActiveAudioIds[i].num_active_audio_ids = 0;
     m_batchOutputBoxes[i].resize(m_maxNumOutputIdentities);
     m_batchOutputTrackingData[i].boxes = m_batchOutputBoxes[i].data();
     m_batchOutputTrackingData[i].max_boxes = m_maxNumOutputIdentities;
@@ -557,29 +635,34 @@ NvCV_Status App::SetParameters() {
 
   m_flagsBatched.resize(m_numVideoStreams);
   for (uint32_t v = 0; v < m_numVideoStreams; ++v) {
-    m_flagsBatched[v] = m_hasDiarization[v] ? 0u : NVARACTIVESPEAKERDETECTION_FLAG_FILTER_SILENT_TRACKS;
+    // Diarization supplies active IDs directly; otherwise pass requested filtering flags through to SDK validation.
+    m_flagsBatched[v] = GetSpeakerDetectionFlags(m_hasDiarization[v]);
   }
-  BAIL_IF_ERR(err = NvAR_SetU32Array(m_effect, NvAR_Parameter_Config(Flags), m_flagsBatched.data(),
-                                     static_cast<int32_t>(m_numVideoStreams)));
 
   // Set input image (first image in batch, pixels pointer gives access to full buffer)
   BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Input(Image),
                                    NthImage(0, m_srcVid.height / m_numVideoStreams, &m_srcVid, &m_inputImgView),
                                    sizeof(NvCVImage)));
 
-  // Set batch-position-indexed arrays (these may get remapped before each Run call)
-  BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Input(AudioFrameData), m_batchAudioFrameData.data(),
-                                   sizeof(NvAR_AudioFrameData)));
-  BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Input(ActiveAudioIDs), m_batchActiveAudioIds.data(),
+bail:
+  return err;
+}
+
+NvCV_Status App::BindStateParameters(uint32_t batch_index, uint32_t video_idx) {
+  NvCV_Status err = NVCV_SUCCESS;
+  NvAR_StateHandle state_object = m_arrayOfAllStateObjects[video_idx];
+
+  BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(BatchSize), 1));
+  BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_InOut(State), &state_object, 1));
+  BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Input(AudioFrameData),
+                                   &m_inputAudioFrameDataBatched[video_idx], sizeof(NvAR_AudioFrameData)));
+  BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Input(ActiveAudioIDs), &m_activeAudioIdsBatched[video_idx],
                                    sizeof(NvAR_ActiveAudioIds)));
   BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Output(ActiveSpeakerTrackingData),
-                                   m_batchOutputTrackingData.data(), sizeof(NvAR_ActiveSpeakerTrackingData)));
-  BAIL_IF_ERR(err = NvAR_SetU32Array(m_effect, NvAR_Parameter_Input(NewShot), m_batchNewShot.data(),
-                                     static_cast<int32_t>(m_numVideoStreams)));
-  BAIL_IF_ERR(err = NvAR_SetU32Array(m_effect, NvAR_Parameter_Input(Flush), m_batchFlush.data(),
-                                     static_cast<int32_t>(m_numVideoStreams)));
-  BAIL_IF_ERR(err = NvAR_SetU32Array(m_effect, NvAR_Parameter_Output(Ready), m_batchReady.data(),
-                                     static_cast<int32_t>(m_numVideoStreams)));
+                                   &m_batchOutputTrackingData[batch_index], sizeof(NvAR_ActiveSpeakerTrackingData)));
+  BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Input(NewShot), m_newShotBatched[video_idx]));
+  BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Input(Flush), m_flushBatched[video_idx]));
+  BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(Flags), m_flagsBatched[video_idx]));
 
 bail:
   return err;
@@ -734,6 +817,28 @@ NvCV_Status App::OpenOutputVideo() {
 
     if (FLAG_verbose) {
       printf("Output video %u: %s\n", i, dst_video.c_str());
+    }
+  }
+
+bail:
+  return err;
+}
+
+NvCV_Status App::OpenOutputJson() {
+  NvCV_Status err = NVCV_SUCCESS;
+
+  if (FLAG_outJsonFiles.empty()) return err;
+
+  m_jsonOutputStreams.resize(m_numVideoStreams);
+
+  for (uint32_t i = 0; i < m_numVideoStreams; i++) {
+    m_jsonOutputStreams[i].open(FLAG_outJsonFiles[i]);
+    if (!m_jsonOutputStreams[i].good())
+      printf("Error: Could not open JSON output file %s.\n", FLAG_outJsonFiles[i].c_str());
+    BAIL_IF_FALSE(m_jsonOutputStreams[i].good(), err, NVCV_ERR_WRITE);
+
+    if (FLAG_verbose) {
+      printf("Output JSON %u: %s\n", i, FLAG_outJsonFiles[i].c_str());
     }
   }
 
@@ -912,51 +1017,26 @@ NvCV_Status App::Run() {
       printf("Frame %u, batch size: %u\n", frame_count, batch_size_to_process);
     }
 
-    // Remap inputs from video indices to batch positions
-    // This is critical: the Triton client reads data at batch positions 0, 1, 2...
-    // but our per-video arrays are indexed by video stream ID
+    // Bind per-stream inputs/configs through each state. The run batch is packed by batch position below.
     for (uint32_t i = 0; i < batch_size_to_process; i++) {
       uint32_t video_idx = batch_indices[i];
 
-      // Copy audio frame data from video index to batch position
-      m_batchAudioFrameData[i] = m_inputAudioFrameDataBatched[video_idx];
-
-      // Copy active audio IDs from video index to batch position
-      uint32_t num_active = m_activeAudioIdsBatched[video_idx].num_active_audio_ids;
-      for (uint32_t j = 0; j < num_active && j < m_maxAudioStreamsPerVideo; ++j) {
-        m_batchActiveAudioIdsArrays[i][j] = m_activeAudioIdsBatched[video_idx].active_audio_ids[j];
-      }
-      m_batchActiveAudioIds[i].active_audio_ids = m_batchActiveAudioIdsArrays[i].data();
-      m_batchActiveAudioIds[i].num_active_audio_ids = num_active;
-
-      // Copy input parameters from video index to batch position
-      m_batchNewShot[i] = m_newShotBatched[video_idx];
-      m_batchFlush[i] = m_flushBatched[video_idx];
-
-      // Set up state objects
+      m_activeAudioIdsBatched[video_idx].active_audio_ids = m_activeAudioIdsArrays[video_idx].data();
+      m_batchOutputTrackingData[i].num_boxes = 0;
+      m_batchReady[i] = 0;
       m_batchOfStateObjects[i] = m_arrayOfAllStateObjects[video_idx];
+      BAIL_IF_ERR(err = BindStateParameters(i, video_idx));
     }
 
     BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(BatchSize), batch_size_to_process));
-    BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_InOut(State), m_batchOfStateObjects.data(),
-                                     batch_size_to_process));
 
     // Re-set input/output pointers after batch size change to update internal state
     BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Input(Image),
                                      NthImage(0, m_srcVid.height / m_numVideoStreams, &m_srcVid, &m_inputImgView),
                                      sizeof(NvCVImage)));
-    BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Input(AudioFrameData), m_batchAudioFrameData.data(),
-                                     sizeof(NvAR_AudioFrameData)));
-    BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Input(ActiveAudioIDs), m_batchActiveAudioIds.data(),
-                                     sizeof(NvAR_ActiveAudioIds)));
-    BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Output(ActiveSpeakerTrackingData),
-                                     m_batchOutputTrackingData.data(), sizeof(NvAR_ActiveSpeakerTrackingData)));
-    BAIL_IF_ERR(err = NvAR_SetU32Array(m_effect, NvAR_Parameter_Input(NewShot), m_batchNewShot.data(),
-                                       static_cast<int32_t>(batch_size_to_process)));
-    BAIL_IF_ERR(err = NvAR_SetU32Array(m_effect, NvAR_Parameter_Input(Flush), m_batchFlush.data(),
-                                       static_cast<int32_t>(batch_size_to_process)));
-    BAIL_IF_ERR(err = NvAR_SetU32Array(m_effect, NvAR_Parameter_Output(Ready), m_batchReady.data(),
-                                       static_cast<int32_t>(batch_size_to_process)));
+
+    BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_InOut(State), m_batchOfStateObjects.data(),
+                                     batch_size_to_process));
 
     // Triton requires NvAR_DeallocateState() - Called in ReleaseStream() - to be called just before the last
     // inference (NvAR_Run()) for that video stream to indicate that the sequence is complete.
@@ -974,6 +1054,10 @@ NvCV_Status App::Run() {
     // Read from batch positions (i) and store to video indices (video_idx)
     for (uint32_t i = 0; i < batch_size_to_process; i++) {
       uint32_t video_idx = batch_indices[i];
+      NvAR_StateHandle state_object = m_batchOfStateObjects[i];
+      BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(BatchSize), 1));
+      BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_InOut(State), &state_object, 1));
+      BAIL_IF_ERR(err = NvAR_GetU32(m_effect, NvAR_Parameter_Output(Ready), &m_batchReady[i]));
 
       // Read ready status from batch position, not video index
       if (m_batchReady[i] != 0) {
@@ -1061,6 +1145,11 @@ NvCV_Status App::Run() {
           m_videoWriters[v] << display_frame;
         }
 
+        if (!m_jsonOutputStreams.empty()) {
+          m_jsonOutputStreams[v] << TrackingDataToJson(cached_output, output_frame_count_per_video[v]) << '\n';
+          BAIL_IF_FALSE(m_jsonOutputStreams[v].good(), err, NVCV_ERR_WRITE);
+        }
+
         delete[] cached_output.boxes;
         m_frameCachePerVideo[v].pop_front();
         m_outputCachePerVideo[v].pop_front();
@@ -1093,6 +1182,14 @@ NvCV_Status App::CloseOutputVideo() {
     writer.release();
   }
   m_videoWriters.clear();
+  return NVCV_SUCCESS;
+}
+
+NvCV_Status App::CloseOutputJson() {
+  for (auto& stream : m_jsonOutputStreams) {
+    if (stream.is_open()) stream.close();
+  }
+  m_jsonOutputStreams.clear();
   return NVCV_SUCCESS;
 }
 
@@ -1132,8 +1229,14 @@ int main(int argc, char** argv) {
   }
 
   if (!FLAG_diarizationFiles.empty() && FLAG_diarizationFiles.size() != FLAG_srcVideoFiles.size()) {
-    printf("ERROR: --diarization must list one entry per video (%zu videos, %zu entries)\n",
-           FLAG_srcVideoFiles.size(), FLAG_diarizationFiles.size());
+    printf("ERROR: --diarization must list one entry per video (%zu videos, %zu entries)\n", FLAG_srcVideoFiles.size(),
+           FLAG_diarizationFiles.size());
+    return 1;
+  }
+
+  if (!FLAG_outJsonFiles.empty() && FLAG_outJsonFiles.size() != FLAG_srcVideoFiles.size()) {
+    printf("ERROR: --out_json must list one JSONL path per video (%zu videos, %zu entries)\n",
+           FLAG_srcVideoFiles.size(), FLAG_outJsonFiles.size());
     return 1;
   }
 
@@ -1145,7 +1248,9 @@ int main(int argc, char** argv) {
   BAIL_IF_ERR(nv_err = app.OpenInputAudio());
   BAIL_IF_ERR(nv_err = app.Initialize());
   BAIL_IF_ERR(nv_err = app.OpenOutputVideo());
+  BAIL_IF_ERR(nv_err = app.OpenOutputJson());
   BAIL_IF_ERR(nv_err = app.Run());
+  BAIL_IF_ERR(nv_err = app.CloseOutputJson());
   BAIL_IF_ERR(nv_err = app.CloseOutputVideo());
   BAIL_IF_ERR(nv_err = app.CloseInputVideo());
 

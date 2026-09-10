@@ -1,4 +1,4 @@
-﻿# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+﻿# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a
@@ -23,7 +23,7 @@
 # ExpressionApp #
 #################
 
-set(REQUIRED_FEATURES nvARFaceExpressions:1.1.1.0 nvARLandmarkDetection:1.1.1.0 nvARFaceBoxDetection:1.1.1.0)
+set(REQUIRED_FEATURES nvARFaceExpressions:1.2.0.0 nvARLandmarkDetection:1.2.0.0 nvARFaceBoxDetection:1.2.0.0)
 foreach(REQUIRED_FEATURE_AND_VERSION IN LISTS REQUIRED_FEATURES)
   verify_app_feature_dependency(${REQUIRED_FEATURE_AND_VERSION} RESULT)
   if(NOT RESULT)
@@ -110,6 +110,8 @@ endif()
 
 if(TARGET OpenCV)
   set(OPENCV OpenCV)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|arm64|aarch64")
+  set(OPENCV opencv4120)
 else()
   set(OPENCV opencv346)
 endif()
@@ -131,9 +133,15 @@ target_link_libraries(ExpressionApp PRIVATE
 )
 
 if(WIN32)
+  set(GLAD_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../external/GLAD/lib)
+  set(GLFW_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../external/GLFW/lib)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|arm64")
+    set(GLAD_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../external/GLAD/lib/windows-arm64)
+    set(GLFW_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../external/GLFW/windows-arm64/lib)
+  endif()
   target_link_directories(ExpressionApp PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../external/GLAD/lib
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../external/GLFW/lib
+    ${GLAD_LIB_DIR}
+    ${GLFW_LIB_DIR}
   )
   target_include_directories(ExpressionApp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../external/GLAD/include
@@ -195,10 +203,15 @@ foreach(RUN_FILE IN LISTS RUN_FILES)
     $<TARGET_FILE_DIR:ExpressionApp>)
 endforeach()
 
+set(ExpressionApp_RESOURCE_FILES
+  ${ARSDKSampleApps_RESOURCES_DIR}/faceTrack.mp4
+)
+verify_sample_resources_not_git_lfs_pointers(ExpressionApp ${ExpressionApp_RESOURCE_FILES})
+
 # Add resources and README.md file
 add_custom_command(TARGET ExpressionApp POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
-  ${ARSDKSampleApps_RESOURCES_DIR}/faceTrack.mp4
+  ${ExpressionApp_RESOURCE_FILES}
   ${CMAKE_CURRENT_SOURCE_DIR}/README.md
   $<TARGET_FILE_DIR:ExpressionApp>
 )

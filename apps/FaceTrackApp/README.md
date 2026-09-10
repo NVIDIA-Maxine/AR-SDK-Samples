@@ -32,8 +32,18 @@ Command-Line Arguments for the FaceTrack Sample Application
 | `--cam_res=[<width>x]<height>`       | If `--offline_mode=false`, specifies the camera resolution. The width is optional. If you omit a value for the width, the value is computed from the height for an aspect ratio of 4:3. For example:<br><br>`--cam_res=640x480` or `--cam_res=480`.<br><br>If `--offline_mode=true`, this argument is ignored. |
 | `--in=<file>`                        | - If `--offline_mode=true`, specifies the input video file.<br>- If `--offline_mode=false`, this argument is ignored. |
 | `--out=<file>`                       | - If `--offline_mode=true`, specifies the output video file.<br>- If `--offline_mode=false`, this argument is ignored. |
+| `--use_pinned_memory[={true\|false}]` | Use `NVCV_CPU_PINNED` (page-locked) memory for input and output images. Recommended on WoA (iGPU systems; shared CPU/GPU memory) to avoid extra host↔device copies. Default is false. |
+| `--cache_dir=<path>`                 | Model cache directory (default: `model_path/cache`). WoA only (e.g. RTX Spark). |
+| `--cache_mode={0\|1\|2}`             | Model cache mode: `0`=Auto (default), `1`=Disabled, `2`=ForceRegenerate. WoA only (e.g. RTX Spark). |
 | `--log=<file>`                       | Log SDK errors to a file, "stderr" (default), or "". |
 | `--log_level=<n>`                    | Specify the desired log level: 0 (fatal), 1 (error; default), 2 (warning), or 3 (info). |
+
+Windows on Arm (WoA) notes
+--------------------------
+
+On Windows on Arm (WoA, e.g. RTX Spark), the first time a model is loaded, the runtime performs a one-time JIT (~5 seconds per model) and writes a `.cache` file under `model_path/cache` (or `--cache_dir`). Later launches reuse that cache and load much faster. Inference quality is unchanged.
+
+Prefer `--use_pinned_memory` on WoA (iGPU systems) for better steady-state transfer performance.
 
 Keyboard Controls for the FaceTrackApp Sample Application
 ------------------------------------------------------

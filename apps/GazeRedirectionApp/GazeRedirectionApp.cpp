@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2020-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2020-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
@@ -61,6 +61,8 @@
 #define F_2PI ((float)M_2PI)
 #define DEGREES_PER_RADIAN (180.0 / M_PI)
 
+#define HELP_REQUESTED 411
+
 #ifdef _MSC_VER
 #define strcasecmp _stricmp
 #endif /* _MSC_VER */
@@ -88,6 +90,8 @@ bool        FLAG_displayLandmarks   = false;
 bool        FLAG_gazeRedirect       = true;
 bool        FLAG_useCudaGraph       = true;
 bool        FLAG_enableLookAway     = false;
+bool        FLAG_usePinnedMemory    = false;
+bool        FLAG_multiPerson        = false;
 
 std::string FLAG_outDir;
 std::string FLAG_inFile;
@@ -97,12 +101,14 @@ std::string FLAG_landmarks;
 std::string FLAG_captureCodec           = "avc1";
 std::string FLAG_camRes                 = "480";
 std::string FLAG_log                    = "stderr";
+std::string FLAG_cacheDir;
 unsigned    FLAG_camID                  = 0;
 unsigned    FLAG_eyeSizeSensitivity     = 3;
 unsigned    FLAG_lookAwayOffsetMax      = 5;
 unsigned    FLAG_lookAwayIntervalRange  = 8;
 unsigned    FLAG_lookAwayIntervalMin    = 3;
 unsigned    FLAG_logLevel               = NVCV_LOG_ERROR;
+unsigned    FLAG_cacheMode              = 0;
 
 // Transition thresholds with default values.
 float FLAG_gazePitchThresholdLow    = 20.0;
@@ -170,7 +176,12 @@ static void Usage() {
       " --draw_visualization                draw the landmarks, display gaze estimation and head rotation, default to "
       "true\n"
       " --redirect_gaze                     redirection of the eyes in addition to estimating gaze, default to true\n"
-      " --use_cuda_graph                    use cuda graph to optimize computations (Default).\n");
+      " --use_cuda_graph                    use cuda graph to optimize computations (Default).\n"
+      " --use_pinned_memory[=(true|false)]  use NVCV_CPU_PINNED memory for input and output images.\n"
+      " --cache_dir=<path>                Model cache directory (default: model_path/cache) [WoA only, e.g. RTX Spark]\n"
+      " --cache_mode=(0|1|2)              Model cache mode: 0=Auto, 1=Disabled, 2=ForceRegenerate (default 0) [WoA only, e.g. RTX Spark]\n"
+      " --multi_person[=(true|false)]      enable multi person mode, default to false\n");
+
 }
 
 static bool GetFlagArgVal(const char* flag, const char* arg, const char** val) {
@@ -303,10 +314,15 @@ static int ParseMyArgs(int argc, char** argv) {
                 GetFlagArgVal("gaze_yaw_threshold_high", arg, &FLAG_gazeYawThresholdHigh) ||      //
                 GetFlagArgVal("head_pitch_threshold_high", arg, &FLAG_headPitchThresholdHigh) ||  //
                 GetFlagArgVal("head_yaw_threshold_high", arg, &FLAG_headYawThresholdHigh) ||      //
-                GetFlagArgVal("use_cuda_graph", arg, &FLAG_useCudaGraph))) {
+                GetFlagArgVal("use_cuda_graph", arg, &FLAG_useCudaGraph) ||                        //
+                GetFlagArgVal("use_pinned_memory", arg, &FLAG_usePinnedMemory) ||                 // 
+                GetFlagArgVal("multi_person", arg, &FLAG_multiPerson)  ||                         //
+                GetFlagArgVal("cache_dir", arg, &FLAG_cacheDir) ||                                //
+                GetFlagArgVal("cache_mode", arg, &FLAG_cacheMode))) {
       continue;
     } else if (GetFlagArgVal("help", arg, &help)) {
       Usage();
+      errs = HELP_REQUESTED;
     } else if (arg[1] != '-') {
       for (++arg; *arg; ++arg) {
         if (*arg == 'v') {
@@ -403,7 +419,7 @@ class DoApp {
   ~DoApp();
 
   void stop();
-  Err initGazeEngine(const char* model_path = nullptr, bool is_Landmarks_126 = false, bool gaze_redirect = true,
+  Err initGazeEngine(const char* model_path = nullptr, bool is_Landmarks_126 = false, bool gaze_redirect = true, bool multi_person = false,
                      unsigned eyesize_sensitivity = 3, bool use_CudaGraph = false, bool enable_lookAway = false,
                      unsigned lookaway_offset_max = 5, unsigned lookaway_interval_range = 8,
                      unsigned lookaway_intervalMin = 3, float gaze_pitch_threshold_low = 15.0f,
@@ -538,7 +554,7 @@ void DoApp::processKey(int key) {
   }
 }
 
-DoApp::Err DoApp::initGazeEngine(const char* model_path, bool is_Landmarks_126, bool gaze_redirect,
+DoApp::Err DoApp::initGazeEngine(const char* model_path, bool is_Landmarks_126, bool gaze_redirect, bool multi_person,
                                  unsigned eyesize_sensitivity, bool use_CudaGraph, bool enable_lookAway,
                                  unsigned lookaway_offset_max, unsigned /*lookaway_interval_range*/,
                                  unsigned /*lookaway_interval_min*/, float gaze_pitch_threshold_low,
@@ -550,7 +566,9 @@ DoApp::Err DoApp::initGazeEngine(const char* model_path, bool is_Landmarks_126, 
   int numLandmarkPoints = is_Landmarks_126 ? 126 : 68;
   gaze_ar_engine.setNumLandmarks(numLandmarkPoints);
   gaze_ar_engine.setGazeRedirect(gaze_redirect);
+  gaze_ar_engine.setMultiPerson(multi_person);
   gaze_ar_engine.setUseCudaGraph(use_CudaGraph);
+  gaze_ar_engine.setUsePinnedMemory(FLAG_usePinnedMemory);
   gaze_ar_engine.setEnableLookAway(enable_lookAway);
   gaze_ar_engine.setEyeSizeSensitivity(eyesize_sensitivity);
   gaze_ar_engine.setLookAwayOffsetMax(lookaway_offset_max);
@@ -569,6 +587,8 @@ DoApp::Err DoApp::initGazeEngine(const char* model_path, bool is_Landmarks_126, 
   gaze_ar_engine.setLookAwayIntervalRange(lookAwayIntervalRangeFrames);
   lookAwayIntervalMinFrames = MIN((int)(lookAwayIntervalMin * frameRate), lookAwayIntervalMinUpperBound);
   gaze_ar_engine.setLookAwayIntervalMin(lookAwayIntervalMinFrames);
+  gaze_ar_engine.cacheDir = FLAG_cacheDir;
+  gaze_ar_engine.cacheMode = FLAG_cacheMode;
   nvErr = gaze_ar_engine.createGazeRedirectionFeature(model_path);
 
 #define VISUALIZE
@@ -756,11 +776,12 @@ DoApp::Err DoApp::acquireGazeRedirection() {
       float* gaze_angles_vector = gaze_ar_engine.getGazeVector();
 
       // Draw the results on current frame (image)
-      if (pose) {
-        gaze_ar_engine.DrawPose(frame, pose);
-        // Draw estimated gaze if feature is ON.
-        if (fabs(gaze_angles_vector[1]) < M_PI_2) {
-          gaze_ar_engine.DrawEstimatedGaze(frame);
+      const NvAR_BBoxes* bboxes = gaze_ar_engine.getBoundingBoxes();
+      const int numFaces = pose ? std::min<int>(bboxes->num_boxes, GazeEngine::MAX_OUTPUT_FACES) : 0;
+      for (int fi = 0; fi < numFaces; ++fi) {
+        gaze_ar_engine.DrawPose(frame, &pose[fi], fi);
+        if (fabs(gaze_angles_vector[2 * fi + 1]) < M_PI_2) {
+          gaze_ar_engine.DrawEstimatedGaze(frame, fi);
         }
       }
 
@@ -799,13 +820,17 @@ DoApp::Err DoApp::acquireGazeRedirection() {
       }
       // Display landmarks if flag is set.
       if (displayLandmarks) {
+        const int nLm = gaze_ar_engine.getNumLandmarks();
+        const int numFacesLm = (int)gaze_ar_engine.getBoundingBoxes()->num_boxes;
+        for (int fi = 0; fi < numFacesLm; ++fi) {
 #ifdef DEBUG_CONFIDENCE
-        drawLandmarkPointsWithConfidence(frame, gaze_ar_engine.getLandmarks(), gaze_ar_engine.getLandmarksConfidence(),
-                                         gaze_ar_engine.getNumLandmarks());
+          drawLandmarkPointsWithConfidence(frame, gaze_ar_engine.getLandmarks() + fi * nLm,
+                                           gaze_ar_engine.getLandmarksConfidence() + fi * nLm, nLm);
 #else
-        drawLandmarkPoints(frame, gaze_ar_engine.getLandmarks(), gaze_ar_engine.getNumLandmarks());
-#endif  // DEBUG_CONFIDENCE
-        drawBBoxes(frame, gaze_ar_engine.getLargestBox());
+          drawLandmarkPoints(frame, gaze_ar_engine.getLandmarks() + fi * nLm, nLm);
+#endif
+          drawBBoxes(frame, &gaze_ar_engine.getBoundingBoxes()->boxes[fi]);
+        }
       }
 #ifdef DEBUG
       // The Gaze angle is a valid value, draw a bounding box in GREEN
@@ -1049,6 +1074,13 @@ DoApp::Err DoApp::run() {
     return doAppErr(err);
   }
 
+  if (FLAG_usePinnedMemory) {
+    CVWrapperForNvCVImage(&gaze_ar_engine.inputImageBuffer, &frame);
+    if (FLAG_gazeRedirect) {
+      CVWrapperForNvCVImage(&gaze_ar_engine.outputImageBuffer, &outputFrame);
+    }
+  }
+
   while (1) {
     doErr = acquireFrame();
     if (frame.empty() && FLAG_offlineMode) {
@@ -1058,7 +1090,9 @@ DoApp::Err DoApp::run() {
     } else if (doErr != DoApp::errNone) {
       return doErr;
     }
-    outputFrame.create(inputHeight, inputWidth, frame.type());
+    if (!FLAG_usePinnedMemory) {
+      outputFrame.create(inputHeight, inputWidth, frame.type());
+    }
     doErr = acquireGazeRedirection();
     if (DoApp::errCancel == doErr || DoApp::errVideo == doErr) return doErr;
 #ifdef VISUALIZE
@@ -1144,7 +1178,11 @@ const char* DoApp::errorStringFromCode(DoApp::Err code) {
 
 int main(int argc, char** argv) {
   // Parse the arguments
-  if (0 != ParseMyArgs(argc, argv)) return -100;
+  int nErrs = ParseMyArgs(argc, argv);
+  if (0 != nErrs) {
+    if (HELP_REQUESTED == nErrs) return 0;
+    return -100;
+  }
 
   NvCV_Status err = NvAR_ConfigureLogger(FLAG_logLevel, FLAG_log.c_str(), nullptr, nullptr);
   if (NVCV_SUCCESS != err)
@@ -1166,7 +1204,7 @@ int main(int argc, char** argv) {
     doErr = app.initCamera(FLAG_camRes.c_str(), FLAG_camID);
   }
   BAIL_IF_ERR(doErr);
-  doErr = app.initGazeEngine(FLAG_modelPath.c_str(), FLAG_isNumLandmarks126, FLAG_gazeRedirect, FLAG_eyeSizeSensitivity,
+  doErr = app.initGazeEngine(FLAG_modelPath.c_str(), FLAG_isNumLandmarks126, FLAG_gazeRedirect, FLAG_multiPerson, FLAG_eyeSizeSensitivity,
                              FLAG_useCudaGraph, FLAG_enableLookAway, FLAG_lookAwayOffsetMax, FLAG_lookAwayIntervalRange,
                              FLAG_lookAwayIntervalMin, FLAG_gazePitchThresholdLow, FLAG_gazeYawThresholdLow,
                              FLAG_headPitchThresholdLow, FLAG_headYawThresholdLow, FLAG_gazePitchThresholdHigh,

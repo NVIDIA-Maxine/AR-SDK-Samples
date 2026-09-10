@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a
@@ -48,11 +48,15 @@ set(REQUIRED_CUDNN_VER "9.7.1" CACHE STRING "CUDNN version for samples")
 
 # Automatically discover all sample apps by finding directories ending with "App"
 file(GLOB APP_DIRS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} "*App")
+set(BodyTrackApp_SKIP ON)
 
 # Build all discovered sample applications
-# Triton client apps are only built if ENABLE_TRITON is ON (Unix/Linux only)
+# Triton client apps are only built if ENABLE_TRITON is ON (Unix/Linux only).
 foreach(APP_DIR ${APP_DIRS})
   if(IS_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${APP_DIR})
+    if(${APP_DIR}_SKIP)
+      continue()
+    endif()
     string(TOLOWER ${APP_DIR} APP_DIR_LOWER)
     if(APP_DIR_LOWER MATCHES "triton")
       if(ENABLE_TRITON)
@@ -63,3 +67,5 @@ foreach(APP_DIR ${APP_DIRS})
     endif()
   endif()
 endforeach()
+
+add_subdirectory(legacy/BodyTrackApp)

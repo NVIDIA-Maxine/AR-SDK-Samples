@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2020-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2020-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
@@ -60,6 +60,8 @@
 #define F_PI_2 ((float)M_PI_2)
 #define F_2PI ((float)M_2PI)
 
+#define HELP_REQUESTED 411
+
 #ifdef _MSC_VER
 #define strcasecmp _stricmp
 #endif /* _MSC_VER */
@@ -81,6 +83,7 @@ bool          FLAG_temporal           = true;
 bool          FLAG_captureOutputs     = false;
 bool          FLAG_offlineMode        = false;
 bool          FLAG_isNumLandmarks126  = false;
+bool          FLAG_usePinnedMemory    = false;
 std::string   FLAG_outDir;
 std::string   FLAG_inFile;
 std::string   FLAG_outFile;
@@ -90,9 +93,11 @@ std::string   FLAG_proxyWireframe;
 std::string   FLAG_captureCodec       = "avc1";
 std::string   FLAG_camRes;
 std::string   FLAG_log                = "stderr";
+std::string   FLAG_cacheDir;
 unsigned int  FLAG_landmarkMode       = 0;
 unsigned int  FLAG_appMode            = 1;
 unsigned      FLAG_logLevel           = NVCV_LOG_ERROR;
+unsigned int  FLAG_cacheMode          = 0;
 // clang-format on
 
 /********************************************************************************
@@ -119,6 +124,9 @@ static void Usage() {
       " --landmarks_126[=(true|false)]    set the number of facial landmark points to 126, otherwise default to 68\n"
       " --app_mode[=(0|1)]                App mode. 0: Face detection, 1: Landmark detection (Default).\n"
       " --landmark_mode                   Select Landmark Detection Model. 0: Performance (Default),  1: Quality\n"
+      " --use_pinned_memory               use NVCV_CPU_PINNED memory for input and output images.\n"
+      " --cache_dir=<path>                Model cache directory (default: model_path/cache) [WoA only, e.g. RTX Spark]\n"
+      " --cache_mode=(0|1|2)              Model cache mode: 0=Auto, 1=Disabled, 2=ForceRegenerate (default 0) [WoA only, e.g. RTX Spark]\n"
       " --benchmarks[=<pattern>]          run benchmarks\n");
 }
 
@@ -229,10 +237,14 @@ static int ParseMyArgs(int argc, char** argv) {
                 GetFlagArgVal("model_path", arg, &FLAG_modelPath) ||             //
                 GetFlagArgVal("app_mode", arg, &FLAG_appMode) ||                 //
                 GetFlagArgVal("temporal", arg, &FLAG_temporal) ||                //
-                GetFlagArgVal("landmark_mode", arg, &FLAG_landmarkMode))) {
+                GetFlagArgVal("landmark_mode", arg, &FLAG_landmarkMode) ||       //
+                GetFlagArgVal("use_pinned_memory", arg, &FLAG_usePinnedMemory) ||   //
+                GetFlagArgVal("cache_dir", arg, &FLAG_cacheDir) ||                  //
+                GetFlagArgVal("cache_mode", arg, &FLAG_cacheMode))) {
       continue;
     } else if (GetFlagArgVal("help", arg, &help)) {
       Usage();
+      errs = HELP_REQUESTED;
     } else if (arg[1] != '-') {
       for (++arg; *arg; ++arg) {
         if (*arg == 'v') {
@@ -285,7 +297,7 @@ std::string getCalendarTime() {
   //     &brokenTime,
   //     "%Y-%m-%d-%H-%M-%S");  // (YYYY-MM-DD-HH-mm-ss)<Year>-<Month>-<Date>-<Hour>-<Mins>-<Seconds>
   char time_string[24];
-  if (0 < strftime(time_string, sizeof(time_string), "%Y-%m-%d-%H-%M-%S] ", &brokenTime))
+  if (0 < strftime(time_string, sizeof(time_string), "%Y-%m-%d-%H-%M-%S", &brokenTime))
     calendarTime << time_string;  // (YYYY-MM-DD-HH-mm-ss)<Year>-<Month>-<Date>-<Hour>-<Mins>-<Seconds>
   // Get the time since epoch 0(Thu Jan  1 00:00:00 1970) and the remainder after division is
   // our milliseconds
@@ -377,12 +389,14 @@ void DoApp::processKey(int key) {
       face_ar_engine.setAppMode(FaceEngine::mode::faceDetection);
       face_ar_engine.createFeatures(FLAG_modelPath.c_str());
       face_ar_engine.initFeatureIOParams();
+      if (FLAG_usePinnedMemory) CVWrapperForNvCVImage(&face_ar_engine.inputImageBuffer, &frame);
       break;
     case '2':
       face_ar_engine.destroyFeatures();
       face_ar_engine.setAppMode(FaceEngine::mode::landmarkDetection);
       face_ar_engine.createFeatures(FLAG_modelPath.c_str());
       face_ar_engine.initFeatureIOParams();
+      if (FLAG_usePinnedMemory) CVWrapperForNvCVImage(&face_ar_engine.inputImageBuffer, &frame);
       break;
     case 'C':
     case 'c':
@@ -410,6 +424,9 @@ DoApp::Err DoApp::initFaceEngine(const char* modelPath, bool isNumLandmarks126, 
 
   int numLandmarkPoints = isNumLandmarks126 ? 126 : 68;
   face_ar_engine.setNumLandmarks(numLandmarkPoints);
+  face_ar_engine.setUsePinnedMemory(FLAG_usePinnedMemory);
+  face_ar_engine.cacheDir = FLAG_cacheDir;
+  face_ar_engine.cacheMode = FLAG_cacheMode;
   try {
     nvErr = face_ar_engine.createFeatures(modelPath, batchSize, mode);
   } catch (const std::exception& e) {
@@ -653,6 +670,10 @@ DoApp::Err DoApp::acquireFaceBox() {
       faceDetectOutputVideo.write(frame);  // This will write a frame if in offlineMode
     }
 #endif  // !VISUALIZE
+    if (FLAG_verbose) {
+      printf("FaceBox: [\n");
+      printf("]\n");
+    }
     if (nvErr == FaceEngine::Err::errNoFaceDetected)
       err = errNoFace;
     else {
@@ -700,6 +721,10 @@ DoApp::Err DoApp::acquireFaceBoxAndLandmarks() {
       landMarkOutputVideo.write(frame);
     }
 #endif  // !VISUALIZE
+    if (FLAG_verbose && face_ar_engine.appMode != FaceEngine::mode::faceDetection) {
+      printf("Landmarks: [\n");
+      printf("]\n");
+    }
     if (nvErr == FaceEngine::Err::errNoFaceDetected)
       err = errNoFace;
     else {
@@ -863,6 +888,10 @@ DoApp::Err DoApp::run() {
     return doAppErr(err);
   }
 
+  if (FLAG_usePinnedMemory) {
+    CVWrapperForNvCVImage(&face_ar_engine.inputImageBuffer, &frame);
+  }
+
   while (1) {
     doErr = acquireFrame();
     if (frame.empty() && FLAG_offlineMode) {
@@ -941,7 +970,11 @@ const char* DoApp::errorStringFromCode(DoApp::Err code) {
 
 int main(int argc, char** argv) {
   // Parse the arguments
-  if (0 != ParseMyArgs(argc, argv)) return -100;
+  int nErrs = ParseMyArgs(argc, argv);
+  if (0 != nErrs) {
+    if (HELP_REQUESTED == nErrs) return 0;
+    return -100;
+  }
 
   DoApp app;
   DoApp::Err doErr = DoApp::Err::errNone;
@@ -991,3 +1024,4 @@ bail:
   app.stop();
   return (int)doErr;
 }
+ 

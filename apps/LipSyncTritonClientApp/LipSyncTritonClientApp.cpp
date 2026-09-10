@@ -25,16 +25,19 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <vector>
 
+#include "asdReader.h"
 #include "batchUtilities.h"
 #include "nvAR.h"
 #include "nvARLipSync.h"
 #include "nvCVOpenCV.h"
-#include "opencv2/opencv.hpp"
 #include "waveReadWrite.h"
 
 #define BAIL_IF_ERR(err) \
@@ -67,6 +70,7 @@ std::string FLAG_outputFormat = "mp4";
 std::string FLAG_log = "stderr";
 std::vector<std::string> FLAG_srcVideoFiles;
 std::vector<std::string> FLAG_srcAudioFiles;
+std::vector<std::string> FLAG_srcAsdFiles;
 unsigned FLAG_logLevel = NVCV_LOG_ERROR;
 unsigned FLAG_headMovementSpeed = 0;  // set to default value for Head Movement Speed (SLOW)
 unsigned FLAG_language = 0;
@@ -176,6 +180,7 @@ static void Usage() {
       "(default 1)\n"
       "  --src_videos=<src1[, ...]>         Comma separated list of identically sized source video files\n"
       "  --src_audios=<src1[, ...]>         Comma separated list of source audio files\n"
+      "  --src_asd=<src1[, ...]>            Comma separated list of ActiveSpeakerDetectionApp JSONL files\n"
       "  --head_movement_speed=<N>          Specify the expected speed of head motion in the input video: 0=SLOW, "
       "1=FAST. Default: 0 (SLOW)\n"
       " --language=<N>                      Specify whether to use a language-specific model for processing, or the "
@@ -216,6 +221,8 @@ static int ParseMyArgs(int argc, char** argv) {
         } else if (GetFlagArgValAndSplit("src_videos", arg, FLAG_srcVideoFiles)) {
           continue;
         } else if (GetFlagArgValAndSplit("src_audios", arg, FLAG_srcAudioFiles)) {
+          continue;
+        } else if (GetFlagArgValAndSplit("src_asd", arg, FLAG_srcAsdFiles)) {
           continue;
         }
       } else {  // single dash
@@ -305,17 +312,22 @@ class BaseApp {
   virtual NvCV_Status AllocateBuffers(unsigned src_vid_width, unsigned src_vid_height, unsigned num_streams) {
     return NVCV_SUCCESS;
   }
-  virtual NvCV_Status SetParameters(double src_video_fps) { return NVCV_SUCCESS; }
+  virtual NvCV_Status SetParameters(double src_video_fps, unsigned max_num_regions) { return NVCV_SUCCESS; }
   virtual NvCV_Status GetNumInitialFrames(unsigned int& num_initial_frames) { return NVCV_SUCCESS; }
   virtual NvCV_Status GenerateNthOutputVizImage(unsigned n, cv::Mat& result) = 0;
   virtual NvCV_Status Load() { return NvAR_Load(m_effect); }
   virtual NvCV_Status Run(std::vector<float>& audio_batched, std::vector<unsigned>& audio_num_samples,
-                          const unsigned* batch_indices, unsigned batchsize) {
+                          const unsigned* batch_indices, unsigned batchsize,
+                          std::vector<NvAR_LipSyncRegionData>& lip_sync_region_batch) {
     NvCV_Status err = NVCV_SUCCESS;
     BAIL_IF_ERR(err = NvAR_SetF32Array(m_effect, NvAR_Parameter_Input(AudioFrameBuffer), audio_batched.data(), -1));
 
     BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Input(AudioFrameLength), (void*)audio_num_samples.data(),
                                      batchsize));
+    if (!lip_sync_region_batch.empty()) {
+      BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Input(LipSyncRegionData), lip_sync_region_batch.data(),
+                                       batchsize));
+    }
     BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Input(HeadMovementSpeed), FLAG_headMovementSpeed));
 
     for (int i = 0; i < batchsize; i++) {
@@ -363,7 +375,7 @@ class LipsyncApp : public BaseApp {
   }
 
   // Source image, Generated image
-  NvCV_Status SetParameters(double src_video_fps) {
+  NvCV_Status SetParameters(double src_video_fps, unsigned max_num_regions) {
     NvCV_Status err = NVCV_SUCCESS;
     cv::Mat src_img_cv_buffer;
 
@@ -377,6 +389,9 @@ class LipsyncApp : public BaseApp {
 
     BAIL_IF_ERR(err = NvAR_SetF32(m_effect, NvAR_Parameter_Config(VideoFPS), src_video_fps));
     BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(Language), FLAG_language));
+    if (max_num_regions > 0) {
+      BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(MaxNumRegions), max_num_regions));
+    }
   bail:
     return err;
   }
@@ -424,6 +439,7 @@ NvCV_Status BatchProcessVideos() {
   cv::Mat cv_img;
   NvCVImage nv_img;
   unsigned src_video_width = 0, src_video_height = 0;
+  unsigned max_num_regions = 0;
   double src_video_fps;
   unsigned int init_latency_frame_count = 0;
   std::vector<std::vector<float>*> list_of_audio(num_streams);
@@ -433,6 +449,11 @@ NvCV_Status BatchProcessVideos() {
   std::vector<cv::VideoWriter> list_of_writers(num_streams);
   std::vector<cv::VideoCapture> list_of_captures(num_streams);
   std::vector<unsigned> batch_indices(num_streams);
+  std::vector<unsigned> input_frame_indices(num_streams, 0);
+  std::vector<unsigned> video_frame_counts(num_streams, 0);
+  std::vector<std::vector<std::vector<NvAR_LipSyncRegion>>> lip_sync_regions(num_streams);
+  std::vector<NvAR_LipSyncRegionData> lip_sync_region_batch;
+  std::string asd_error_message;
   std::vector<float> audio_frame_batched;  // Contiguous buffer of all audio samples from all streams
   std::vector<unsigned> audio_frame_num_samples(num_streams, 0);  // Number of audio frame samples in each stream
   float* audio_input;
@@ -448,6 +469,14 @@ NvCV_Status BatchProcessVideos() {
   const void** activation_ptr = const_cast<const void**>(reinterpret_cast<void**>(&activation));
   BAIL_IF_FALSE(app != nullptr, err, NVCV_ERR_UNIMPLEMENTED);
   BAIL_IF_FALSE(num_streams > 0, err, NVCV_ERR_MISSINGINPUT);
+  if (FLAG_srcVideoFiles.size() != num_streams) {
+    printf("Error: The number of source video files must equal the number of source audio files.\n");
+    return NVCV_ERR_MISMATCH;
+  }
+  if (!FLAG_srcAsdFiles.empty() && FLAG_srcAsdFiles.size() != num_streams) {
+    printf("Error: The number of ASD JSONL files must equal the number of source video files.\n");
+    return NVCV_ERR_MISMATCH;
+  }
   BAIL_IF_FALSE(FLAG_outputFormat == "mp4" || FLAG_outputFormat == "avi", err, NVCV_ERR_GENERAL);
 
   // Assert video resolutions are the same
@@ -463,6 +492,7 @@ NvCV_Status BatchProcessVideos() {
     unsigned width = list_of_captures[i].get(cv::CAP_PROP_FRAME_WIDTH);
     unsigned height = list_of_captures[i].get(cv::CAP_PROP_FRAME_HEIGHT);
     double fps = list_of_captures[i].get(cv::CAP_PROP_FPS);
+    video_frame_counts[i] = static_cast<unsigned>(list_of_captures[i].get(cv::CAP_PROP_FRAME_COUNT));
 
     if (width == 0 || height == 0) {
       printf("Error: Could not retrieve resolution for %s.\n", FLAG_srcVideoFiles[i].c_str());
@@ -485,6 +515,20 @@ NvCV_Status BatchProcessVideos() {
     list_of_captures[i].set(cv::CAP_PROP_POS_FRAMES, 0);
   }
 
+  if (!FLAG_srcAsdFiles.empty()) {
+    for (unsigned i = 0; i < num_streams; ++i) {
+      err = ReadActiveSpeakerDetectionAsLipSyncRegions(FLAG_srcAsdFiles[i], video_frame_counts[i], &lip_sync_regions[i],
+                                                       &asd_error_message);
+      if (err != NVCV_SUCCESS) {
+        printf("ERROR: %s\n", asd_error_message.empty() ? NvCV_GetErrorStringFromCode(err) : asd_error_message.c_str());
+        return NVCV_ERR_READ;
+      }
+      for (const std::vector<NvAR_LipSyncRegion>& frame_regions : lip_sync_regions[i]) {
+        max_num_regions = std::max(max_num_regions, static_cast<unsigned>(frame_regions.size()));
+      }
+    }
+  }
+
   // Read audio
   for (int i = 0; i < num_streams; i++) {
     if (!ReadWavFile(FLAG_srcAudioFiles[i], LipsyncConstants::kInputSampleRate, LipsyncConstants::kAudioNumChannels,
@@ -496,7 +540,7 @@ NvCV_Status BatchProcessVideos() {
 
   BAIL_IF_ERR(err = app->Init(num_streams));                                                // Init effect
   BAIL_IF_ERR(err = app->AllocateBuffers(src_video_width, src_video_height, num_streams));  // Allocate buffers
-  BAIL_IF_ERR(err = app->SetParameters(src_video_fps));                                     // Set IO and config
+  BAIL_IF_ERR(err = app->SetParameters(src_video_fps, max_num_regions));                    // Set IO and config
   BAIL_IF_ERR(err = app->Load());                                                           // Load the feature
   BAIL_IF_ERR(err = app->GetNumInitialFrames(init_latency_frame_count));
   flush_frames_remaining.resize(num_streams, init_latency_frame_count);
@@ -527,6 +571,7 @@ NvCV_Status BatchProcessVideos() {
   while (1) {
     // Read inputs
     batchsize = 0;  // batchsize = number of active videos
+    lip_sync_region_batch.clear();
 
     for (unsigned i = 0; i < num_streams; i++) {
       frame_timestamp[i] += 1.0f / src_video_fps;
@@ -594,6 +639,25 @@ NvCV_Status BatchProcessVideos() {
 
       audio_frame_batched.insert(audio_frame_batched.end(), audio_frame.begin(), audio_frame.end());
       audio_frame_num_samples[batchsize] = audio_frame.size();
+      if (!FLAG_srcAsdFiles.empty()) {
+        size_t region_frame_index = input_frame_indices[i];
+        if (frames[i].empty()) {
+          if (region_frame_index == 0) {
+            printf("Error: Cannot flush stream %u before processing an ASD frame.\n", i);
+            return NVCV_ERR_READ;
+          }
+          --region_frame_index;
+        }
+        if (region_frame_index >= lip_sync_regions[i].size()) {
+          printf("Error: No ASD regions are available for stream %u frame %zu.\n", i, region_frame_index);
+          return NVCV_ERR_READ;
+        }
+        std::vector<NvAR_LipSyncRegion>& frame_regions = lip_sync_regions[i][region_frame_index];
+        lip_sync_region_batch.push_back(
+            frame_regions.empty()
+                ? NvAR_LipSyncRegionData{nullptr, 0}
+                : NvAR_LipSyncRegionData{frame_regions.data(), static_cast<uint8_t>(frame_regions.size())});
+      }
       batch_indices[batchsize] = i;  // storing video indices for creating output videos
       batchsize++;                   // counting the number of active videos
     }
@@ -604,7 +668,8 @@ NvCV_Status BatchProcessVideos() {
     }
 
     // Run batched inference
-    BAIL_IF_ERR(err = app->Run(audio_frame_batched, audio_frame_num_samples, batch_indices.data(), batchsize));
+    BAIL_IF_ERR(err = app->Run(audio_frame_batched, audio_frame_num_samples, batch_indices.data(), batchsize,
+                               lip_sync_region_batch));
 
     // Get activation values for the batch
     BAIL_IF_ERR(err = NvAR_GetObject(app->m_effect, NvAR_Parameter_Output(Activation), activation_ptr, 0));
@@ -620,6 +685,9 @@ NvCV_Status BatchProcessVideos() {
       }
 
       // Update current frame
+      if (!frames[video_idx].empty()) {
+        ++input_frame_indices[video_idx];
+      }
       frames[video_idx] = frames_t_1[video_idx].clone();  // copying the t+1 frame to current frame
       if (FLAG_verbose && activation) {
         std::cout << "Activation strength for video " << video_idx << " for frame " << frame_count << " is "

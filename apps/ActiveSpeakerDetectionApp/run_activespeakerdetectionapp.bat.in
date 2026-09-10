@@ -1,10 +1,54 @@
-SETLOCAL
+@ECHO OFF
+SETLOCAL EnableDelayedExpansion
 SET "PATH=@OPENCV_PATH_STR@;@NVAR_DYNAMIC_LIBRARY_DIRS@;%PATH%"
+
+REM Default output files. If the user overrides --out_video / --out_json on the
+REM command line, the parse loop below picks up the last-wins value so we can
+REM verify the correct paths after the app exits.
+SET "OUT_VIDEO=activeSpeakerDetectionOutput.mp4"
+SET "OUT_JSON="
+
+:parse_args
+IF "%~1"=="" GOTO end_parse
+SET "arg=%~1"
+IF /I "!arg:~0,12!"=="--out_video=" SET "OUT_VIDEO=!arg:~12!"
+IF /I "!arg:~0,11!"=="--out_json="  SET "OUT_JSON=!arg:~11!"
+SHIFT
+GOTO parse_args
+:end_parse
 
 ActiveSpeakerDetectionApp.exe ^
   --model_path="@NVAR_MODEL_DIR@" ^
   --in_video=activeSpeakerDetectionSampleVideo.mp4 ^
   --in_audios=activeSpeakerDetectionSampleAudio0.wav,activeSpeakerDetectionSampleAudio1.wav ^
-  --out_video=activeSpeakerDetectionOutput.mp4 ^
+  --out_video="!OUT_VIDEO!" ^
   --verbose ^
   %*
+IF %ERRORLEVEL% NEQ 0 (
+  ECHO Error: ActiveSpeakerDetectionApp failed with exit code %ERRORLEVEL%
+  EXIT /b %ERRORLEVEL%
+)
+
+CALL :CheckOutput "!OUT_VIDEO!"
+IF ERRORLEVEL 1 EXIT /b 1
+IF DEFINED OUT_JSON (
+  CALL :CheckOutput "!OUT_JSON!"
+  IF ERRORLEVEL 1 EXIT /b 1
+)
+
+ECHO Success: all expected output files were generated.
+EXIT /b 0
+
+:CheckOutput
+IF NOT EXIST "%~1" (
+  ECHO Error: expected output file "%~1" was not created.
+  EXIT /b 1
+)
+FOR %%F IN ("%~1") DO (
+  IF %%~zF EQU 0 (
+    ECHO Error: expected output file "%~1" was created but is empty.
+    EXIT /b 1
+  )
+  ECHO Output file "%~1" successfully created ^(%%~zF bytes^).
+)
+EXIT /b 0

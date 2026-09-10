@@ -40,8 +40,9 @@ Setup
 In order to access and compile the sample applications, the following prerequisites must be installed:
 
 - Git: https://git-scm.com/install/
-- Git LFS: https://github.com/git-lfs/git-lfs#installing
+- Git LFS: https://github.com/git-lfs/git-lfs#installing. Git LFS is required for the bundled sample media.
 - CMake v3.21 or later: https://cmake.org/download/
+- FFmpeg command-line tools (`ffmpeg` and `ffprobe` on `PATH`), required by sample scripts that extract or mux audio.
 
 #### Windows
 
@@ -74,7 +75,10 @@ Clone using git:
   - `git clone git@github.com:NVIDIA-Maxine/AR-SDK-Samples.git`
   - `cd AR-SDK-Samples`
 
-Initialize git-lfs:
+Verify Git LFS is available before pulling the sample assets:
+  - `git lfs version`
+
+Initialize Git LFS and download the sample assets:
   - `git lfs install`
   - `git lfs pull`
 
@@ -191,6 +195,34 @@ Saving the Output Video in a Lossless Format
 
 You can use a lossless codec, such as the Ut Video Codec, to save output video from the sample applications without compression artifacts. For example, to save an output video with the Ut codec, specify the option `--codec=ULY0` in the command-line arguments of the application.
 
+Windows on Arm (WoA, such as RTX Spark)
+---------------------------------------
+
+On **Windows on Arm (WoA, e.g. RTX Spark)**, the following sample apps support model runtime caching:
+
+- `FaceTrackApp` (Face Box Detection, Landmark Detection)
+- `ExpressionApp` (Face Expressions)
+- `GazeRedirectionApp` (Gaze Redirection / Eye Contact)
+- `legacy/BodyTrackApp` (Body Detection / Body Pose — legacy path on WoA)
+
+### Model cache (WoA only)
+
+On WoA, portable inference engines finish optimization on the device via JIT. The **first** load of each model can take about **~5 seconds per model** while a `.cache` file is written. Later launches reuse the cache and load much faster; inference quality is unchanged.
+
+- Default cache location: `{model_path}/cache/` (or `{model_dir}/cache/` where that flag is used)
+- Optional flags (WoA only, e.g. RTX Spark): `--cache_dir=<path>`, `--cache_mode={0|1|2}` where `0`=Auto (default), `1`=Disabled, `2`=ForceRegenerate
+
+See each app's README for the exact flag list.
+
+### CUDA graphs and pinned memory (performance on WoA)
+
+Where exposed by a sample app:
+
+- `--use_cuda_graph` — enables CUDA graphs to reduce per-frame kernel launch overhead (`GazeRedirectionApp`)
+- `--use_pinned_memory` — allocates input/output images as `NVCV_CPU_PINNED`. On WoA (iGPU systems) the CPU and GPU share memory, so pinned buffers avoid unnecessary host↔device copies (`FaceTrackApp`, `ExpressionApp`, `GazeRedirectionApp`)
+
+Prefer these options for steady-state performance when running the corresponding samples on WoA.
+
 Common Issues
 -------------
 
@@ -224,6 +256,13 @@ An error like:
 
 `moov atom not found`, followed by
 `Error: Could not open video`, is likely due to OpenCV trying to interpret temporary text files as video. These larger files are maintained using git-lfs, which needs to be installed and initialized in the repository for any of the applications to be able to load the provided sample videos. See the section on **Accessing the sample code** to initialize git-lfs.
+
+If CMake reports that a sample asset is still a Git LFS pointer file, install Git LFS and run:
+
+```bash
+git lfs install
+git lfs pull
+```
 
 ### Video codec error
 

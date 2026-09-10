@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a
@@ -23,7 +23,7 @@
 # LipSyncApp #
 ##############
 
-set(REQUIRED_FEATURES nvARLipSync:1.1.2.0 nvARLandmarkDetection:1.1.1.0 nvARFaceBoxDetection:1.1.1.0 nvARFaceExpressions:1.1.1.0)
+set(REQUIRED_FEATURES nvARLipSync:1.2.0.0 nvARLandmarkDetection:1.2.0.0 nvARFaceBoxDetection:1.2.0.0 nvARFaceExpressions:1.2.0.0)
 foreach(REQUIRED_FEATURE_AND_VERSION IN LISTS REQUIRED_FEATURES)
   verify_app_feature_dependency(${REQUIRED_FEATURE_AND_VERSION} RESULT)
   if(NOT RESULT)
@@ -47,6 +47,10 @@ endif()
 set(APP_SRCS
   LipSyncApp.cpp
   ${ARSDKSampleApps_utils_DIR}/waveReadWrite.cpp
+  ${ARSDKSampleApps_utils_DIR}/waveReadWrite.h
+  ${ARSDKSampleApps_utils_DIR}/wave.h
+  ${ARSDKSampleApps_utils_DIR}/asdReader.cpp
+  ${ARSDKSampleApps_utils_DIR}/asdReader.h
 )
 
 add_executable(LipSyncApp
@@ -55,6 +59,8 @@ add_executable(LipSyncApp
 
 if(TARGET OpenCV)
   set(OPENCV OpenCV)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|arm64|aarch64")
+  set(OPENCV opencv4120)
 else()
   set(OPENCV opencv346)
 endif()
@@ -70,6 +76,7 @@ target_link_libraries(LipSyncApp PRIVATE
 target_include_directories(LipSyncApp PRIVATE
   ${ARSDKSampleApps_utils_DIR}
   ${OpenCV_INCLUDE_DIRS}
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../external/nlohmann/json/single_include
 )
 
 get_target_property(NVAR_DYNAMIC_LIBRARY_DIR nvARPose DYNAMIC_LIBRARY_DIR)
@@ -114,11 +121,16 @@ foreach(RUN_FILE IN LISTS RUN_FILES)
     $<TARGET_FILE_DIR:LipSyncApp>)
 endforeach()
 
+set(LipSyncApp_RESOURCE_FILES
+  ${ARSDKSampleApps_RESOURCES_DIR}/lipsyncSampleVideo.mp4
+  ${ARSDKSampleApps_RESOURCES_DIR}/lipsyncSampleAudio.wav
+)
+verify_sample_resources_not_git_lfs_pointers(LipSyncApp ${LipSyncApp_RESOURCE_FILES})
+
 # Add resources and README.md file
 add_custom_command(TARGET LipSyncApp POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
-  ${ARSDKSampleApps_RESOURCES_DIR}/lipsyncSampleVideo.mp4
-  ${ARSDKSampleApps_RESOURCES_DIR}/lipsyncSampleAudio.wav
+  ${LipSyncApp_RESOURCE_FILES}
   ${CMAKE_CURRENT_SOURCE_DIR}/README.md
   $<TARGET_FILE_DIR:LipSyncApp>
 )

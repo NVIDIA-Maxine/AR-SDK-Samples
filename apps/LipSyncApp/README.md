@@ -27,23 +27,22 @@ In order for the sample app and scripts to work correctly, the following depende
 #### FFmpeg command-line tools
 
 1. Download <ffmpeg-release-essentials.zip> from https://www.gyan.dev/ffmpeg/builds/
-2. Unzip the file and and locate <ffmpeg.exe> and <ffprobe.exe> in "ffmpeg-6.0-essentials_build\bin"
-3. Copy <ffmpeg.exe> and <ffprobe.exe> into the same folder as LipSyncApp.exe
+2. Unzip the file and locate <ffmpeg.exe> and <ffprobe.exe> in the extracted `bin` folder.
+3. Copy <ffmpeg.exe> and <ffprobe.exe> into the same folder as LipSyncApp.exe.
 
 #### OpenCV FFmpeg backend library
 
-1. Download `opencv-3.4.6-vc14_vc15.exe` from https://sourceforge.net/projects/opencvlibrary/files/3.4.6/opencv-3.4.6-vc14_vc15.exe/download
-2. Double-click `opencv-3.4.6-vc14_vc15.exe` to extract files to a local folder
-3. In the local folder, locate `opencv_ffmpeg346_64.dll` in "opencv\build\bin" folder
-4. Copy <opencv_ffmpeg346_64.dll> into the "external\opencv\bin" folder, which already contains <opencv_world346.dll>
+1. Download the OpenCV Windows package that matches the OpenCV version used by the sample app. For example, OpenCV 3.4.6 is available from https://sourceforge.net/projects/opencvlibrary/files/3.4.6/opencv-3.4.6-vc14_vc15.exe/download
+2. Extract the package to a local folder.
+3. In the extracted folder, locate the FFmpeg backend DLL in the `opencv\build\bin` folder. The name depends on the OpenCV version, for example `opencv_ffmpeg*.dll` or `opencv_videoio_ffmpeg*.dll`.
+4. Copy the matching FFmpeg backend DLL into the `external\opencv\bin` folder, which already contains `opencv_world*.dll`.
 
 ### Linux
 
 #### FFmpeg command-line tools and libraries
 
-```bash
-apt install ffmpeg
-```
+When using `build_samples.sh`, the required Linux dependencies are installed by the build script.
+For manual builds, make sure `ffmpeg` and `ffprobe` are available on `PATH` using your distribution's package manager.
 
 Usage
 -----
@@ -63,30 +62,29 @@ To run LipSyncApp with the default source video and driving audio:
 ```
 
 * Default source video is "lipsyncSampleVideo.mp4" from the "samples/resources" directory
-* Default driving audio is "lipsyncSampleAudio.wav" from the "samples/resources" directory
+* Default driving audio is "lipsyncSampleAudio.wav" (in German) from the "samples/resources" directory
+  * For other input languages, bring your own audio file and use the `--language` argument to specify the language
 * Default output file is "lipsync_final.mp4" in the current working directory
 
-You can pass in your own input and output files using the optional script arguments:
 ```bash
 # Windows
-./run_lipsyncapp_offline.bat [<INPUT_VIDEO>] [<INPUT_AUDIO>] [<OUTPUT_VIDEO>]
+./run_lipsyncapp_offline.bat [<INPUT_VIDEO>] [<INPUT_AUDIO>] [<OUTPUT_VIDEO>] [<INPUT_ASD_JSONL>]
 # Linux
-./run_lipsyncapp_offline.sh [<INPUT_VIDEO>] [<INPUT_AUDIO>] [<OUTPUT_VIDEO>]
+./run_lipsyncapp_offline.sh [<INPUT_VIDEO>] [<INPUT_AUDIO>] [<OUTPUT_VIDEO>] [<INPUT_ASD_JSONL>]
 ```
 
 Notes:
 - Input video:
-  - 360x360 to 4096x2160
+  - Up to 4096x2160 pixels, up to 60 FPS
   - Frontal facing
-  - Up to +/- 30 degrees head movement for Yaw and Roll, up to +/- 15 degrees for pitch
-  - Single person in the video
-  - The face should be present always in the input video, and not truncated or occluded
+  - Up to +/- 45 degrees head movement for Yaw and Roll, up to +/- 25 degrees for pitch
+  - If `--in_asd` is not provided, lip sync will track the largest face in the video
+  - If `--in_asd` is provided, multiple faces may be present but only one speaking region is selected for lip sync at a time
   - Moderate to good lighting condition
 - Input audio:
-  - 16 kHz sample rate
-  - Mono Channel
-  - Only one speaker
-  - Little-to-no background noise
+  - Mono, 16 kHz PCM WAV. `WAVE_FORMAT_EXTENSIBLE` is not supported
+  - When using `--in_asd`, mark at most one region as speaking in each frame
+  - Clean speech with little-to-no background noise is recommended
 
 
 ### Command Line Arguments
@@ -100,6 +98,7 @@ The LipSyncApp supports various following command line arguments. These can be p
 |----------|-------------|
 | `--in_video=<path>` | Input video file path (required) |
 | `--in_audio=<path>` | Input audio file path (required) |
+| `--in_asd=<path>` | ActiveSpeakerDetectionApp JSONL output containing per-frame face regions (optional) |
 | `--model_path=<path>` | Directory containing the TRT models (required) |
 | `--capture_outputs[={true\|false}]` | Write generated video to file if set to true (default: true) |
 | `--out=<path>` | Output video file path. Applies only if --capture_outputs is true. (default: `lipsync_final.mp4`) |
@@ -118,6 +117,21 @@ The LipSyncApp supports various following command line arguments. These can be p
 | `--bypass_factor=<[0.0,..1.0]>` | Specifies the bypass factor, a value between 0.0 and 1.0 for partial bypass.<br>- `0.0`: effect fully enabled<br>- `1.0`: effect fully bypassed (default: 0.0) |
 | `--roi_rect=<x,y,w,h>` | Specifies a region of interest rectangle as x,y,width,height (no space allowed after comma). If this is specified, face detection will only be applied to this region. |
 | `--roi_skip_fd[={true\|false}]` | If `--roi_rect` is specified, this flag specifies whether to skip face detection and use the ROI rectangle directly as the face bounding box (default: false) |
+
+#### Active Speaker Detection Regions
+
+Use `--in_asd` to pass the JSONL file produced by ActiveSpeakerDetectionApp's `--out_json` option:
+
+```bash
+./LipSyncApp --in_video=<video> --in_audio=<audio> --in_asd=<active-speaker-output.jsonl>
+```
+
+LipSyncApp passes every detection in each JSON frame to the LipSync feature as a face bounding box, preserving its
+tracking ID, audio ID, and speaking state. JSON frame indices must be contiguous, start at zero, and cover exactly the
+same number of frames as the input video. Empty `detections` arrays are supported.
+
+`--in_asd` cannot be combined with `--roi_rect`, enabled `--roi_skip_fd`, nonzero `--bypass_factor`, or
+`--extend_short_video`.
 
 #### Handling Video and Audio Duration Mismatches
 

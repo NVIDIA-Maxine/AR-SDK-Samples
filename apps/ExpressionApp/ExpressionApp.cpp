@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2021-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2021-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
@@ -117,6 +117,7 @@ bool
     FLAG_loop               = false,
     FLAG_show               = false,
     FLAG_showUI             = false,
+    FLAG_usePinnedMemory    = false,
     FLAG_verbose            = false;
 std::string
     FLAG_camRes,
@@ -126,7 +127,10 @@ std::string
     FLAG_outDir,
     FLAG_outFile,
     FLAG_renderModel        = DEFAULT_RENDER_MODEL,
-    FLAG_log                = "stderr";
+    FLAG_log                = "stderr",
+    FLAG_cacheDir;
+unsigned int
+    FLAG_cacheMode          = 0;
 int
     FLAG_filter             = NVAR_TEMPORAL_FILTER_FACE_BOX
                             | NVAR_TEMPORAL_FILTER_FACIAL_LANDMARKS
@@ -173,8 +177,11 @@ static void Usage() {
       " --show[=(true|false)]       show the results (default false, unless --out is empty)\n"
       " --show_ui[=(true|false)]    show the expression calibration UI (default false)\n"
       " --temporal=<bitfield>       apply temporal filter: see --filter\n"
+      " --use_pinned_memory         use NVCV_CPU_PINNED memory for input and output images.\n"
       " --view_mode=<bitfield>      1: mesh, 2: image, 4: plot, 8: landmarks (default 15: all)\n"
       " --verbose[=(true|false)]    report interesting info (default off)\n"
+      " --cache_dir=<path>          Model cache directory (default: model_dir/cache) [WoA only, e.g. RTX Spark]\n"
+      " --cache_mode=(0|1|2)        Model cache mode: 0=Auto, 1=Disabled, 2=ForceRegenerate (default 0) [WoA only, e.g. RTX Spark]\n"
       "Keyboard commands:\n"
       " escape      - quit\n"
       " q or Q      - quit\n"
@@ -237,6 +244,13 @@ static bool GetFlagArgVal(const char* flag, const char* arg, int* val) {
   return success;
 }
 
+static bool GetFlagArgVal(const char* flag, const char* arg, unsigned* val) {
+  long longVal;
+  bool success = GetFlagArgVal(flag, arg, &longVal);
+  if (success) *val = (unsigned)longVal;
+  return success;
+}
+
 bool GetFlagArgVal(const char* flag, const char* arg, double* val) {
   const char* valStr;
   bool success = GetFlagArgVal(flag, arg, &valStr);
@@ -275,29 +289,32 @@ static int ParseMyArgs(int argc, char** argv) {
     const char* arg = *argv;
     if (arg[0] != '-') {
       continue;
-    } else if ((arg[1] == '-') &&                                         //
-               (GetFlagArgVal("cam_res", arg, &FLAG_camRes) ||            //
-                GetFlagArgVal("codec", arg, &FLAG_codec) ||               //
-                GetFlagArgVal("debug", arg, &FLAG_debug) ||               //
-                GetFlagArgVal("pose_mode", arg, &FLAG_poseMode) ||        //
-                GetFlagArgVal("cheekpuff", arg, &FLAG_cheekPuff) ||       //
-                GetFlagArgVal("filter", arg, &FLAG_filter) ||             //
-                GetFlagArgVal("fov", arg, &FLAG_fov) ||                   //
-                GetFlagArgVal("in", arg, &FLAG_inFile) ||                 //
-                GetFlagArgVal("in_file", arg, &FLAG_inFile) ||            //
-                GetFlagArgVal("log", arg, &FLAG_log) ||                   //
-                GetFlagArgVal("log_level", arg, &FLAG_logLevel) ||        //
-                GetFlagArgVal("loop", arg, &FLAG_loop) ||                 //
-                GetFlagArgVal("model_dir", arg, &FLAG_modelDir) ||        //
-                GetFlagArgVal("model_path", arg, &FLAG_modelDir) ||       //
-                GetFlagArgVal("out", arg, &FLAG_outFile) ||               //
-                GetFlagArgVal("out_file", arg, &FLAG_outFile) ||          //
-                GetFlagArgVal("render_model", arg, &FLAG_renderModel) ||  //
-                GetFlagArgVal("show", arg, &FLAG_show) ||                 //
-                GetFlagArgVal("show_ui", arg, &FLAG_showUI) ||            //
-                GetFlagArgVal("temporal", arg, &FLAG_filter) ||           //
-                GetFlagArgVal("verbose", arg, &FLAG_verbose) ||           //
-                GetFlagArgVal("view_mode", arg, &FLAG_viewMode))) {
+    } else if ((arg[1] == '-') &&                                                  //
+               (GetFlagArgVal("cam_res", arg, &FLAG_camRes) ||                     //
+                GetFlagArgVal("codec", arg, &FLAG_codec) ||                        //
+                GetFlagArgVal("debug", arg, &FLAG_debug) ||                        //
+                GetFlagArgVal("pose_mode", arg, &FLAG_poseMode) ||                 //
+                GetFlagArgVal("cheekpuff", arg, &FLAG_cheekPuff) ||                //
+                GetFlagArgVal("filter", arg, &FLAG_filter) ||                      //
+                GetFlagArgVal("fov", arg, &FLAG_fov) ||                            //
+                GetFlagArgVal("in", arg, &FLAG_inFile) ||                          //
+                GetFlagArgVal("in_file", arg, &FLAG_inFile) ||                     //
+                GetFlagArgVal("log", arg, &FLAG_log) ||                            //
+                GetFlagArgVal("log_level", arg, &FLAG_logLevel) ||                 //
+                GetFlagArgVal("loop", arg, &FLAG_loop) ||                          //
+                GetFlagArgVal("model_dir", arg, &FLAG_modelDir) ||                 //
+                GetFlagArgVal("model_path", arg, &FLAG_modelDir) ||                //
+                GetFlagArgVal("out", arg, &FLAG_outFile) ||                        //
+                GetFlagArgVal("out_file", arg, &FLAG_outFile) ||                   //
+                GetFlagArgVal("render_model", arg, &FLAG_renderModel) ||           //
+                GetFlagArgVal("show", arg, &FLAG_show) ||                          //
+                GetFlagArgVal("show_ui", arg, &FLAG_showUI) ||                     //
+                GetFlagArgVal("temporal", arg, &FLAG_filter) ||                    //
+                GetFlagArgVal("use_pinned_memory", arg, &FLAG_usePinnedMemory) ||  //
+                GetFlagArgVal("verbose", arg, &FLAG_verbose) ||                    //
+                GetFlagArgVal("view_mode", arg, &FLAG_viewMode) ||                 //
+                GetFlagArgVal("cache_dir", arg, &FLAG_cacheDir) ||                 //
+                GetFlagArgVal("cache_mode", arg, &FLAG_cacheMode))) {
       continue;
     } else if (GetFlagArgVal("help", arg, &help)) {
       Usage();
@@ -609,6 +626,10 @@ NvCV_Status App::stop() {
   if (_vidIn.isOpened()) _vidIn.release();
   if (_featureHan) NvAR_Destroy(_featureHan);
   if (_renderer) _renderer->destroy();
+  if (_stream) {
+    NvAR_CudaStreamDestroy(_stream);
+    _stream = 0;
+  }
   _renderer = nullptr;
   _featureHan = nullptr;
   _inFile.clear();
@@ -668,6 +689,7 @@ NvCV_Status ResizeNvCVImage(const NvCVImage* src, NvCVImage* dst) {
 NvCV_Status App::initMLPExpressions() {
   const unsigned landmarkCount = 126;
   NvCV_Status err;
+  NvCVImage* inputImage = FLAG_usePinnedMemory ? &_srcImg : &_srcGpu;
 
   // Initialize AR effect
   if (_featureHan) {
@@ -681,6 +703,9 @@ NvCV_Status App::initMLPExpressions() {
   BAIL_IF_ERR(err = NvAR_SetU32(_featureHan, NvAR_Parameter_Config(Temporal), _filtering));
   BAIL_IF_ERR(err = NvAR_SetU32(_featureHan, NvAR_Parameter_Config(PoseMode), _poseMode));
   BAIL_IF_ERR(err = NvAR_SetU32(_featureHan, NvAR_Parameter_Config(EnableCheekPuff), _enableCheekPuff));
+  if (!FLAG_cacheDir.empty())
+    BAIL_IF_ERR(err = NvAR_SetString(_featureHan, NvAR_Parameter_Config(ModelCacheDir), FLAG_cacheDir.c_str()));
+  BAIL_IF_ERR(err = NvAR_SetU32(_featureHan, NvAR_Parameter_Config(ModelCacheMode), FLAG_cacheMode));
   BAIL_IF_ERR(err = NvAR_Load(_featureHan));
   _outputBboxData.assign(25, {0.f, 0.f, 0.f, 0.f});
   _outputBboxes.boxes = _outputBboxData.data();
@@ -704,11 +729,11 @@ NvCV_Status App::initMLPExpressions() {
   _expressionExponent.resize(_exprCount, 1.0f);
   BAIL_IF_ERR(err = NvAR_SetF32Array(_featureHan, NvAR_Parameter_Output(ExpressionCoefficients), _expressions.data(),
                                      _exprCount));
-  BAIL_IF_ERR(err = NvAR_SetObject(_featureHan, NvAR_Parameter_Input(Image), &_srcGpu, sizeof(NvCVImage)));
+  BAIL_IF_ERR(err = NvAR_SetObject(_featureHan, NvAR_Parameter_Input(Image), inputImage, sizeof(NvCVImage)));
   // Heuristic for focal length if it is not known
-  _cameraIntrinsicParams[0] = static_cast<float>(_srcGpu.height);         // focal length
-  _cameraIntrinsicParams[1] = static_cast<float>(_srcGpu.width) / 2.0f;   // cx
-  _cameraIntrinsicParams[2] = static_cast<float>(_srcGpu.height) / 2.0f;  // cy
+  _cameraIntrinsicParams[0] = static_cast<float>(inputImage->height);         // focal length
+  _cameraIntrinsicParams[1] = static_cast<float>(inputImage->width) / 2.0f;   // cx
+  _cameraIntrinsicParams[2] = static_cast<float>(inputImage->height) / 2.0f;  // cy
   BAIL_IF_ERR(err = NvAR_SetF32Array(_featureHan, NvAR_Parameter_Input(CameraIntrinsicParams), _cameraIntrinsicParams,
                                      NUM_CAMERA_INTRINSIC_PARAMS));
 
@@ -774,6 +799,12 @@ NvCV_Status App::init() {
   std::string path;
   std::vector<std::string> rendererList;
 
+  err = NvAR_CudaStreamCreate(&_stream);
+  if (NVCV_SUCCESS != err) {
+    printf("Cannot create a cuda stream: %s\n", NvCV_GetErrorStringFromCode(err));
+    return err;
+  }
+
   _renderHeight = 480;
   _renderWidth = 480;
   _miniHeight = _renderHeight;
@@ -837,7 +868,10 @@ NvCV_Status App::init() {
     return err;
   }
 
-  BAIL_IF_ERR(err = NvCVImage_Alloc(&_srcGpu, _videoWidth, _videoHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1));
+  if (!FLAG_usePinnedMemory) {
+    BAIL_IF_ERR(err =
+                    NvCVImage_Alloc(&_srcGpu, _videoWidth, _videoHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1));
+  }
   BAIL_IF_ERR(
       err = NvCVImage_Alloc(&_srcImg, _videoWidth, _videoHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_CPU_PINNED, 0));
   BAIL_IF_ERR(err = NvCVImage_Alloc(&_compImg, _compWidth, _compHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_CPU, 0));
@@ -845,6 +879,9 @@ NvCV_Status App::init() {
       err = NvCVImage_Alloc(&_renderImg, _renderWidth, _renderHeight, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY, NVCV_CPU, 0));
   CVWrapperForNvCVImage(&_compImg, &_ocvDstImg);
   CVWrapperForNvCVImage(&_srcImg, &_ocvSrcImg);
+
+  if (FLAG_show) cv::namedWindow(_windowTitle, cv::WINDOW_NORMAL);
+
   resizeDst();
 
   if (!FLAG_outFile.empty() || !FLAG_show) {
@@ -856,8 +893,6 @@ NvCV_Status App::init() {
   }
 
   BAIL_IF_ERR(err = initMLPExpressions());
-
-  if (FLAG_show) cv::namedWindow(_windowTitle, 1);
 
 #if _ENABLE_UI
   if (FLAG_showUI) ui_obj_.init(_exprCount, _filtering, _viewMode, _showFPS);
@@ -891,8 +926,8 @@ NvCV_Status App::run() {
       if (!_vidIn.set(CV_CAP_PROP_POS_FRAMES, 0)) {         // Rewind, because loop mode has been selected
         return NvFromAppErr(APP_ERR_VIDEO);                 // Failed to rewind video
       }
-      --frameCount;                                         // Account for the wasted frame
-      continue;                                             // Read the first frame again
+      --frameCount;  // Account for the wasted frame
+      continue;      // Read the first frame again
     }
 
 #ifdef _ENABLE_UI
@@ -936,7 +971,9 @@ NvCV_Status App::run() {
     }
 #endif  // _ENABLE_UI
 
-    BAIL_IF_ERR(err = NvCVImage_Transfer(&_srcImg, &_srcGpu, 1.f, _stream, nullptr));
+    if (!FLAG_usePinnedMemory) {
+      BAIL_IF_ERR(err = NvCVImage_Transfer(&_srcImg, &_srcGpu, 1.f, _stream, nullptr));
+    }
     BAIL_IF_ERR(err = NvAR_Run(_featureHan));
     unsigned isFaceDetected = (_outputBboxes.num_boxes > 0) ? 0xFF : 0;
     if (_cameraNeedsUpdate) {
@@ -1060,6 +1097,8 @@ bail:
 NvCV_Status App::resizeDst() {
   NvCV_Status err = NVCV_SUCCESS;
   unsigned width = 0, height = 0;
+  const unsigned prev_width = _compWidth;
+  const unsigned prev_height = _compHeight;
   if (_viewMode & VIEW_IMAGE) {
     width += _miniWidth;
     if (height < _miniHeight) height = _miniHeight;
@@ -1083,6 +1122,13 @@ NvCV_Status App::resizeDst() {
                                       NVCV_CHUNKY, NVCV_CPU, 0));
   memset(_compImg.deletePtr, 0, _compImg.bufferBytes);
   CVWrapperForNvCVImage(&_compImg, &_ocvDstImg);
+  _compWidth = width;
+  _compHeight = height;
+  if (_vidOut.isOpened() && (prev_width != width || prev_height != height)) {
+    _vidOut.release();
+    err = openOutputVideo(StringToFourcc(FLAG_codec), _frameRate, _compWidth, _compHeight);
+    BAIL_IF_ERR(err);
+  }
   if (FLAG_show) {
     cv::resizeWindow(_windowTitle, width, height);
   }

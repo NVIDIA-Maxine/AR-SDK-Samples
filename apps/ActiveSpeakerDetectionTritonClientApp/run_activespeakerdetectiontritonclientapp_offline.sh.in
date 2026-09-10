@@ -19,9 +19,60 @@ if [ -z "$(echo "$*" | grep "\-\-src_videos")" ] || [ -z "$(echo "$*" | grep "\-
     exit 1
 fi
 
+# The script hard-codes --output_codec=mp4v and --output_format=mp4 below. Track
+# them here (with any user overrides) so we can compute the expected output
+# filenames after the app exits.
+OUTPUT_FORMAT=mp4
+OUTPUT_NAME_TAG=output
+SRC_VIDEOS=
+OUT_JSON=
+
+for arg in "$@"; do
+    case "$arg" in
+        --src_videos=*)      SRC_VIDEOS="${arg#--src_videos=}";;
+        --output_format=*)   OUTPUT_FORMAT="${arg#--output_format=}";;
+        --output_name_tag=*) OUTPUT_NAME_TAG="${arg#--output_name_tag=}";;
+        --out_json=*)        OUT_JSON="${arg#--out_json=}";;
+    esac
+done
+
+check_output() {
+    if [ ! -f "$1" ]; then
+        echo "Error: expected output file \"$1\" was not created."
+        return 1
+    fi
+    if [ ! -s "$1" ]; then
+        echo "Error: expected output file \"$1\" was created but is empty."
+        return 1
+    fi
+    size=$(wc -c < "$1" | tr -d ' ')
+    echo "Output file \"$1\" successfully created (${size} bytes)."
+    return 0
+}
+
 # Run ActiveSpeakerDetection triton client app
 ./ActiveSpeakerDetectionTritonClientApp --output_codec=mp4v --output_format=mp4 "$@"
-if [ $? -ne 0 ]; then
-    echo ActiveSpeakerDetectionTritonClientApp failed
-    exit 1
+status=$?
+if [ $status -ne 0 ]; then
+    echo "Error: ActiveSpeakerDetectionTritonClientApp failed with exit code $status"
+    exit $status
 fi
+
+# Verify that every expected output video (one per src video) was created.
+# The app derives each output as "<src_basename>_<output_name_tag>.<output_format>".
+IFS=',' read -r -a video_array <<< "$SRC_VIDEOS"
+for input_video in "${video_array[@]}"; do
+    base_name="${input_video%.*}"
+    expected_out="${base_name}_${OUTPUT_NAME_TAG}.${OUTPUT_FORMAT}"
+    check_output "$expected_out" || exit 1
+done
+
+# Verify any --out_json outputs that were requested.
+if [ -n "$OUT_JSON" ]; then
+    IFS=',' read -r -a json_array <<< "$OUT_JSON"
+    for json_file in "${json_array[@]}"; do
+        check_output "$json_file" || exit 1
+    done
+fi
+
+echo "Success: all expected output files were generated."

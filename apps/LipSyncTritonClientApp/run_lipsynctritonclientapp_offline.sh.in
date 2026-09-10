@@ -6,17 +6,33 @@
 if [ -z "$(echo "$*" | grep "\-\-src_videos")" ] || [ -z "$(echo "$*" | grep "\-\-src_audios")" ]; then
     echo "Error: Missing required arguments"
     echo "Usage:"
-    echo "./run_lipsynctritonclientapp_offline.sh --src_videos=vid1[,vid2,...,vidN] --src_audios=inAudioFile1[,inAudioFile2...,inAudioFileN] [--verbose]"
+    echo "./run_lipsynctritonclientapp_offline.sh --src_videos=vid1[,vid2,...,vidN] --src_audios=inAudioFile1[,inAudioFile2...,inAudioFileN] [--src_asd=regions1.jsonl[,regions2.jsonl,...,regionsN.jsonl]] [--verbose]"
     echo "Options:"
+    echo "  --src_asd=<files>       Optional comma-separated ASD JSONL files, one per source video"
     echo "  --verbose                Print detailed processing information"
     exit 1
 fi
 
+check_output() {
+    if [ ! -f "$1" ]; then
+        echo "Error: expected output file \"$1\" was not created."
+        return 1
+    fi
+    if [ ! -s "$1" ]; then
+        echo "Error: expected output file \"$1\" was created but is empty."
+        return 1
+    fi
+    size=$(wc -c < "$1" | tr -d ' ')
+    echo "Output file \"$1\" successfully created (${size} bytes)."
+    return 0
+}
+
 # Run LipSync triton client app
 ./LipSyncTritonClientApp --output_codec=ULRG --output_format=avi "$@"
-if [ $? -ne 0 ]; then
-    echo LipSyncTritonClientApp failed
-    exit 1
+status=$?
+if [ $status -ne 0 ]; then
+    echo "Error: LipSyncTritonClientApp failed with exit code $status"
+    exit $status
 fi
 
 
@@ -29,6 +45,7 @@ AUDIOS=$(echo "$*" | grep -o "\-\-src_audios=[^ ]*" | cut -d= -f2)
 IFS=',' read -r -a video_array <<< "$VIDEOS"
 IFS=',' read -r -a audio_array <<< "$AUDIOS"
 
+overall_status=0
 for i in "${!video_array[@]}"; do
     input_video="${video_array[$i]}"
     input_audio="${audio_array[$i]}"
@@ -39,25 +56,46 @@ for i in "${!video_array[@]}"; do
     extension="${input_video##*.}"
     output_video="${base_name}_output.${extension}"
     temp_corrected_video="${base_name}_temp_corrected.${extension}"
-    
-    if [ -f "$app_output_video" ]; then
-        echo "Muxing $input_audio with $app_output_video to $output_video"
-        ffmpeg -hide_banner -loglevel error -y -i "$app_output_video" -i "$input_audio" -c:v libx264 -crf 1 -c:a aac -map 0:v:0 -map 1:a:0 -shortest "$output_video"
-        if [ $? -ne 0 ]; then
-            echo ffmpeg failed
-            exit 1
-        fi
-        rm -f $app_output_video
 
-        ./fix_metadata.sh "$input_video" "$output_video" "$temp_corrected_video"
-        mv "$temp_corrected_video" "$output_video"
-        if [ -f "$output_video" ]; then
-            echo Output video: "$output_video" was created successfully.
-        else
-            echo Output video: "$output_video" was not created.
-            echo Please ensure ffmpeg is set up correctly as instructed in the README file.
-        fi
-    else
-        echo "Warning: Output video $app_output_video not found, skipping muxing"
+    if [ ! -f "$app_output_video" ]; then
+        echo "Error: LipSyncTritonClientApp did not produce expected intermediate video \"$app_output_video\"."
+        overall_status=1
+        continue
+    fi
+    if [ ! -s "$app_output_video" ]; then
+        echo "Error: intermediate video \"$app_output_video\" is empty."
+        overall_status=1
+        continue
+    fi
+
+    echo "Muxing $input_audio with $app_output_video to $output_video"
+    ffmpeg -hide_banner -loglevel error -y -i "$app_output_video" -i "$input_audio" -c:v libx264 -crf 1 -c:a aac -map 0:v:0 -map 1:a:0 -shortest "$output_video"
+    if [ $? -ne 0 ]; then
+        echo "Error: ffmpeg mux failed for $output_video"
+        overall_status=1
+        continue
+    fi
+    rm -f "$app_output_video"
+
+    ./fix_metadata.sh "$input_video" "$output_video" "$temp_corrected_video"
+    if [ $? -ne 0 ] || [ ! -f "$temp_corrected_video" ]; then
+        echo "Error: fix_metadata.sh failed for $output_video"
+        overall_status=1
+        continue
+    fi
+    mv "$temp_corrected_video" "$output_video"
+
+    check_output "$output_video"
+    if [ $? -ne 0 ]; then
+        overall_status=1
+        continue
     fi
 done
+
+if [ $overall_status -ne 0 ]; then
+    echo "Error: one or more expected output files were missing or empty."
+    echo "Please ensure ffmpeg is set up correctly as instructed in the README file."
+    exit $overall_status
+fi
+
+echo "Success: all expected output files were generated."

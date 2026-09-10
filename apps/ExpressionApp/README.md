@@ -29,7 +29,7 @@ Command-Line Arguments for the ExpressionApp Sample Application
 | `--cam_res=[<width>x]<height>`     | Specifies the resolution as the height or the width and height. |
 | `--codec=<fourcc>`                 | FourCC code for the desired codec (default `avc1`). |
 | `--debug[={true\|false}]`          | Reports debugging information (default false). |
-| `--pose_mode=<number>`             | Pose mode used for the FaceExpressions feature only. The default value is 0.<br><br>- `0`: `3DOF`<br><br>- `1`: `6DOF` |
+| `--pose_mode=<number>`             | Pose mode used for the FaceExpressions feature only. The default value is 0.<br><br>- `0`: `3DOF`<br><br>- `1`: `6DOF`<br><br>- `2`: `6DOF` with dynamic expressions |
 | `--filter=<bitfield>`             | Here are the values:<br><br>- `1`: face box<br>- `2`: landmarks<br>- `4`: pose<br>- `16`: expressions<br>- `32`: gaze<br>- `256`: eye and mouth closure<br><br>The default value is 55, which means face box, landmarks, pose, expressions, gaze, and no closure. |
 | `--cheekpuff[={1\|0}]`             | (Experimental) Enable cheek puff blendshapes. The default value is 0. |
 | `--fov=<degrees>`                  | The field of view in degrees. The default value is 0, which implies orthography. |
@@ -45,8 +45,18 @@ Command-Line Arguments for the ExpressionApp Sample Application
 | `--temporal=<bitfield>`           | Applies the temporal filter. For more information, refer to `--filter`. |
 | `--view_mode=<bitfield>`          | Here are the values:<br><br>- `1`: mesh<br>- `2`: image<br>- `4`: plot<br>- `8`: landmarks<br><br>The default value is 15, which means that all filters will be applied. |
 | `--verbose[={true\|false}]`        | Reports additional information. The default value is false (disabled). |
+| `--use_pinned_memory[={true\|false}]` | Use `NVCV_CPU_PINNED` (page-locked) memory for input and output images. Recommended on WoA (iGPU systems; shared CPU/GPU memory) to avoid extra host↔device copies. Default is false. |
+| `--cache_dir=<path>`               | Model cache directory (default: `model_dir/cache`). WoA only (e.g. RTX Spark). |
+| `--cache_mode={0\|1\|2}`           | Model cache mode: `0`=Auto (default), `1`=Disabled, `2`=ForceRegenerate. WoA only (e.g. RTX Spark). |
 | `--log=<file>`                     | Log SDK errors to a file, "stderr" (default), or "". |
 | `--log_level=<n>`                  | Specify the desired log level: 0 (fatal), 1 (error; default), 2 (warning), or 3 (info). |
+
+Windows on Arm (WoA) notes
+--------------------------
+
+On Windows on Arm (WoA, e.g. RTX Spark), the first model load incurs a one-time JIT (~5 seconds per model) and writes a `.cache` file under `model_dir/cache` (or `--cache_dir`). Subsequent launches reuse the cache and load much faster. Inference quality is unchanged.
+
+Prefer `--use_pinned_memory` on WoA (iGPU systems) for better steady-state transfer performance.
 
 Keyboard Controls for the ExpressionApp Sample Application
 ----------------------------------------------------------

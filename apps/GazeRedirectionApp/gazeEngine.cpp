@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2020-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2020-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
@@ -31,6 +31,11 @@
 #endif /* M_PI */
 #define F_RADIANS_PER_DEGREE ((float)M_PI / 180.0f)
 
+// Out-of-line definition for the ODR-used static const member. GCC/ld require it wherever MAX_OUTPUT_FACES is
+// bound to a reference or has its address taken (e.g. std::min<int>(n, GazeEngine::MAX_OUTPUT_FACES)); under
+// C++14 the in-class initializer in the header is only a declaration for a non-inline static const int.
+const int GazeEngine::MAX_OUTPUT_FACES;
+
 /// Compute the focal length for a perspective lens from a central dimension and corresponding field of view.
 /// @param[in] dim the dimension of the image.
 /// @param[in] radians the subtended angle corresponding to the given dimension/
@@ -48,7 +53,7 @@ bool CheckResult(NvCV_Status nvErr, unsigned line) {
 GazeEngine::Err GazeEngine::acquireGazeRedirection(cv::Mat& frame, cv::Mat& outputFrame) {
   GazeEngine::Err err = GazeEngine::Err::errNone;
   NvCV_Status nvErr;
-  if (!frame.empty()) {
+  if (!bUsePinnedMemory && !frame.empty()) {
     NvCVImage fxSrcChunkyCPU;
     (void)NVWrapperForCVMat(&frame, &fxSrcChunkyCPU);
     nvErr = NvCVImage_Transfer(&fxSrcChunkyCPU, &inputImageBuffer, 1.0f, stream, &tmpImage);
@@ -59,11 +64,13 @@ GazeEngine::Err GazeEngine::acquireGazeRedirection(cv::Mat& frame, cv::Mat& outp
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errRun);
 
   if (bGazeRedirect) {
-    // Redirection is taking place. The feature has an output redirected image
-    NvCVImage fxDstChunkyCPU;
-    (void)NVWrapperForCVMat(&outputFrame, &fxDstChunkyCPU);
-    nvErr = NvCVImage_Transfer(&outputImageBuffer, &fxDstChunkyCPU, 1.0f, stream, &tmpImage);
-    BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errGeneral);
+    if (!bUsePinnedMemory) {
+      // Redirection is taking place. The feature has an output redirected image
+      NvCVImage fxDstChunkyCPU;
+      (void)NVWrapperForCVMat(&outputFrame, &fxDstChunkyCPU);
+      nvErr = NvCVImage_Transfer(&outputImageBuffer, &fxDstChunkyCPU, 1.0f, stream, &tmpImage);
+      BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errGeneral);
+    }
   } else {
     // Redirection is not taking place. There is no output image, therefore clone the input frame to output.
     outputFrame = frame.clone();
@@ -104,6 +111,8 @@ GazeEngine::Err GazeEngine::createGazeRedirectionFeature(const char* modelPath, 
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
   nvErr = NvAR_SetU32(gazeRedirectHandle, NvAR_Parameter_Config(GazeRedirect), bGazeRedirect);
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
+  nvErr = NvAR_SetU32(gazeRedirectHandle, NvAR_Parameter_Config(MultiPerson), bMultiPerson ? 1u : 0u);
+  BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
   nvErr = NvAR_SetU32(gazeRedirectHandle, NvAR_Parameter_Config(EnableLookAway ), bEnableLookAway);
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
   nvErr = NvAR_SetU32(gazeRedirectHandle, NvAR_Parameter_Config(LookAwayOffsetMax), lookAwayOffsetMax);
@@ -134,6 +143,12 @@ GazeEngine::Err GazeEngine::createGazeRedirectionFeature(const char* modelPath, 
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
   nvErr = NvAR_SetF32(gazeRedirectHandle, NvAR_Parameter_Config(HeadYawThresholdHigh), headYawThresholdHigh);
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
+  if (!cacheDir.empty()) {
+    nvErr = NvAR_SetString(gazeRedirectHandle, NvAR_Parameter_Config(ModelCacheDir), cacheDir.c_str());
+    BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
+  }
+  nvErr = NvAR_SetU32(gazeRedirectHandle, NvAR_Parameter_Config(ModelCacheMode), cacheMode);
+  BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
   nvErr = NvAR_Load(gazeRedirectHandle);
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errInitialization);
 bail:
@@ -147,15 +162,19 @@ GazeEngine::Err GazeEngine::initGazeRedirectionIOParams() {
   GazeEngine::Err err = GazeEngine::Err::errNone;
   unsigned int OUTPUT_SIZE_KPTS, OUTPUT_GAZE_SIZE = 2, HEAD_TRANSLATION_SIZE = 3;
 
+  const unsigned inout_mem_space = bUsePinnedMemory ? NVCV_CPU_PINNED : NVCV_GPU;
+  
+  const int outFaces = bMultiPerson ? MAX_OUTPUT_FACES : batchSize;
+
   NvCV_Status nvErr = NvCVImage_Alloc(&inputImageBuffer, input_image_width, input_image_height, NVCV_BGR, NVCV_U8,
-                                      NVCV_CHUNKY, NVCV_GPU, 1);
+                                      NVCV_CHUNKY, inout_mem_space, 1);
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errInitialization);
   nvErr = NvAR_SetObject(gazeRedirectHandle, NvAR_Parameter_Input(Image), &inputImageBuffer, sizeof(NvCVImage));
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
   if (bGazeRedirect) {
     // Redirection is set. Allocate output image buffer.
     nvErr = NvCVImage_Alloc(&outputImageBuffer, input_image_width, input_image_height, NVCV_BGR, NVCV_U8, NVCV_CHUNKY,
-       NVCV_GPU, 1);
+       inout_mem_space, 1);
     BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errInitialization);
     nvErr = NvAR_SetObject(gazeRedirectHandle, NvAR_Parameter_Output(Image), &outputImageBuffer, sizeof(NvCVImage));
     BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
@@ -169,40 +188,44 @@ GazeEngine::Err GazeEngine::initGazeRedirectionIOParams() {
   nvErr = NvAR_GetU32(gazeRedirectHandle, NvAR_Parameter_Config(Landmarks_Size), &OUTPUT_SIZE_KPTS);
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
 
-  facial_landmarks.assign(batchSize * OUTPUT_SIZE_KPTS, {0.f, 0.f});
+  facial_landmarks.assign(outFaces * OUTPUT_SIZE_KPTS, {0.f, 0.f});
   nvErr = NvAR_SetObject(gazeRedirectHandle, NvAR_Parameter_Output(Landmarks), facial_landmarks.data(),
                          sizeof(NvAR_Point2f));
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
 
-  gaze_output_landmarks.assign(batchSize * num_output_landmarks , { 0.f, 0.f });
+  gaze_output_landmarks.assign(outFaces * num_output_landmarks , { 0.f, 0.f });
   nvErr = NvAR_SetObject(gazeRedirectHandle, NvAR_Parameter_Output(GazeOutputLandmarks), gaze_output_landmarks.data(),
     sizeof(NvAR_Point2f));
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
 
-  facial_landmarks_confidence.assign(batchSize * OUTPUT_SIZE_KPTS, 0.f);
+  facial_landmarks_confidence.assign(outFaces * OUTPUT_SIZE_KPTS, 0.f);
   nvErr = NvAR_SetF32Array(gazeRedirectHandle, NvAR_Parameter_Output(LandmarksConfidence),
-                           facial_landmarks_confidence.data(), batchSize * OUTPUT_SIZE_KPTS);
+                           facial_landmarks_confidence.data(), outFaces * OUTPUT_SIZE_KPTS);
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
 
-  nvErr = NvAR_SetF32Array(gazeRedirectHandle, NvAR_Parameter_Output(OutputGazeVector), gaze_angles_vector,
-                           batchSize * OUTPUT_GAZE_SIZE);
+  gaze_angles_vector.assign(outFaces * OUTPUT_GAZE_SIZE, 0.f);
+  nvErr = NvAR_SetF32Array(gazeRedirectHandle, NvAR_Parameter_Output(OutputGazeVector), 
+                            gaze_angles_vector.data(), outFaces * OUTPUT_GAZE_SIZE);
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
 
-  nvErr = NvAR_SetF32Array(gazeRedirectHandle, NvAR_Parameter_Output(OutputHeadTranslation), head_translation,
-                           batchSize * HEAD_TRANSLATION_SIZE);
+  head_translation.assign(outFaces * HEAD_TRANSLATION_SIZE, 0.f);
+  nvErr = NvAR_SetF32Array(gazeRedirectHandle, NvAR_Parameter_Output(OutputHeadTranslation), head_translation.data(),
+                           outFaces * HEAD_TRANSLATION_SIZE);
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
 
-  nvErr = NvAR_SetObject(gazeRedirectHandle, NvAR_Parameter_Output(HeadPose), &head_pose, sizeof(NvAR_Quaternion));
+  head_pose.assign(outFaces, {});
+  nvErr = NvAR_SetObject(gazeRedirectHandle, NvAR_Parameter_Output(HeadPose), head_pose.data(), sizeof(NvAR_Quaternion));
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
 
+  gaze_direction.assign(outFaces * 2, {0.f, 0.f, 0.f});
   nvErr =
-      NvAR_SetObject(gazeRedirectHandle, NvAR_Parameter_Output(GazeDirection), &gaze_direction, sizeof(NvAR_Point3f));
+      NvAR_SetObject(gazeRedirectHandle, NvAR_Parameter_Output(GazeDirection), gaze_direction.data(), sizeof(NvAR_Point3f));
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
 
-  output_bbox_data.assign(batchSize, {0.f, 0.f, 0.f, 0.f});
+  output_bbox_data.assign(outFaces, {0.f, 0.f, 0.f, 0.f});
   output_bboxes.boxes = output_bbox_data.data();
-  output_bboxes.max_boxes = (uint8_t)batchSize;
-  output_bboxes.num_boxes = (uint8_t)batchSize;
+  output_bboxes.max_boxes = (uint8_t)outFaces;
+  output_bboxes.num_boxes = (uint8_t)outFaces;
   nvErr = NvAR_SetObject(gazeRedirectHandle, NvAR_Parameter_Output(BoundingBoxes), &output_bboxes, sizeof(NvAR_BBoxes));
   BAIL_IF_NVERR(nvErr, err, GazeEngine::Err::errParameter);
 
@@ -222,6 +245,10 @@ void GazeEngine::destroyGazeRedirectionFeature() {
   facial_landmarks.clear();
   facial_landmarks_confidence.clear();
   gaze_output_landmarks.clear();
+  gaze_angles_vector.clear();
+  head_translation.clear();
+  head_pose.clear();
+  gaze_direction.clear();
   NvCVImage_Dealloc(&inputImageBuffer);
   NvCVImage_Dealloc(&outputImageBuffer);
   if (rendering_params) {
@@ -289,12 +316,12 @@ void GazeEngine::enlargeAndSquarifyImageBox(float enlarge, NvAR_Rect& box, int F
   box.y = roundf(center.y - box.height * .5f);
 }
 
-void GazeEngine::DrawPose(const cv::Mat& src, const NvAR_Quaternion* pose) const {
+void GazeEngine::DrawPose(const cv::Mat& src, const NvAR_Quaternion* pose, int faceIdx) const {
   const float vector_scale = 50.0f;
   const int thickness = 2;
   float rot_mat[3][3];
   set_rotation_from_quaternion(pose, rot_mat[0]);
-  const auto avg_landmark_pos = GetAverageLandmarkPositionInGlSpace();
+  const auto avg_landmark_pos = GetAverageLandmarkPositionInGlSpace(faceIdx);
 
   cv::Point p0 = {static_cast<int>(avg_landmark_pos[0]), static_cast<int>(avg_landmark_pos[1])};
   cv::Point px = p0 + cv::Point(std::lround(rot_mat[0][0] * vector_scale), std::lround(rot_mat[0][1] * vector_scale));
@@ -312,31 +339,35 @@ void GazeEngine::DrawPose(const cv::Mat& src, const NvAR_Quaternion* pose) const
   cv::line(src, p0, pz, CV_RGB(0, 0, 255), thickness);
 }
 
-std::array<float, 2> GazeEngine::GetAverageLandmarkPositionInGlSpace() const{
+std::array<float, 2> GazeEngine::GetAverageLandmarkPositionInGlSpace(int faceIdx) const{
   std::array<float, 2> res = { 0.0f, 0.0f };
-  for (const auto& landmark : facial_landmarks) {
-    res[0] += landmark.x;
-    res[1] += landmark.y;
+  // Average only this face's landmark slice (the SDK packs numLandmarks points per face).
+  const int base = faceIdx * numLandmarks;
+  for (int i = 0; i < numLandmarks; ++i) {
+    res[0] += facial_landmarks[base + i].x;
+    res[1] += facial_landmarks[base + i].y;
   }
-  res[0] /= facial_landmarks.size();
-  res[1] /= facial_landmarks.size();
+  res[0] /= numLandmarks;
+  res[1] /= numLandmarks;
   res[1] = input_image_height - res[1]; //Convert y coordinate from CV to GL space
   return res;
 }
 
-void GazeEngine::DrawEstimatedGaze(const cv::Mat& src) {
+void GazeEngine::DrawEstimatedGaze(const cv::Mat& src, int faceIdx) {
   // Get the largest bounding box of the face.
-  NvAR_Rect* pFaceBox = getLargestBox();
+  // NvAR_Rect* pFaceBox = getLargestBox();
+  const NvAR_Point3f& origin = gaze_direction[2 * faceIdx];
+  const NvAR_Point3f& dir = gaze_direction[2 * faceIdx + 1];
 
   std::vector<cv::Point3f> gaze_direction_3d;
   const float distance = 50;
   // Create opencv Point3f objects from direction points
-  cv::Point3f gaze_direction_origin(gaze_direction[0].x, gaze_direction[0].y, gaze_direction[0].z);
+  cv::Point3f gaze_direction_origin(origin.x, origin.y, origin.z);
   cv::Point3f gaze_direction_target;
   // Compute target point at a fixed distance from the gaze origin in the estimated gaze direction.
-  gaze_direction_target.x = gaze_direction[0].x + distance * gaze_direction[1].x;
-  gaze_direction_target.y = gaze_direction[0].y - distance * gaze_direction[1].y;
-  gaze_direction_target.z = gaze_direction[0].z - distance * gaze_direction[1].z;
+  gaze_direction_target.x = origin.x + distance * dir.x;
+  gaze_direction_target.y = origin.y - distance * dir.y;
+  gaze_direction_target.z = origin.z - distance * dir.z;
 
   // Compute 2D projections of the origin and target.
   gaze_direction_3d.push_back(gaze_direction_origin);
@@ -413,7 +444,7 @@ NvAR_Point2f* GazeEngine::getLandmarks() { return facial_landmarks.data(); }
 
 NvAR_Point2f* GazeEngine::getGazeOutputLandmarks() { return gaze_output_landmarks.data(); }
 
-NvAR_Point3f* GazeEngine::getGazeDirectionPoints() { return gaze_direction; }
+NvAR_Point3f* GazeEngine::getGazeDirectionPoints() { return gaze_direction.data(); }
 
 float* GazeEngine::getLandmarksConfidence() { return facial_landmarks_confidence.data(); }
 
@@ -427,9 +458,9 @@ float GazeEngine::getAverageLandmarksConfidence() {
   return average_confidence;
 }
 
-NvAR_Quaternion* GazeEngine::getPose() { return &head_pose; }
-float* GazeEngine::getHeadTranslation() { return head_translation; }
-float* GazeEngine::getGazeVector() { return gaze_angles_vector; }
+NvAR_Quaternion* GazeEngine::getPose() { return head_pose.data(); }
+float* GazeEngine::getHeadTranslation() { return head_translation.data(); }
+float* GazeEngine::getGazeVector() { return gaze_angles_vector.data(); }
 
 unsigned GazeEngine::findLargestFaceBox(NvAR_Rect& faceBox, int variant) {
   unsigned n;
@@ -481,6 +512,10 @@ unsigned GazeEngine::acquireFaceBoxAndLandmarks(cv::Mat& src, NvAR_Point2f* refM
 }
 
 void GazeEngine::setFaceStabilization(bool _bStabilizeFace) { bStabilizeFace = _bStabilizeFace; }
+void GazeEngine::setMultiPerson(bool _bMultiPerson) { 
+  // If this variable is set, multi-person gaze redirection is enabled.
+  bMultiPerson = _bMultiPerson; 
+}
 void GazeEngine::setGazeRedirect(bool _bGazeRedirect) {
   // If this variable is set, gaze redirection occurs in addition to estimation.
   bGazeRedirect = _bGazeRedirect;
@@ -489,6 +524,10 @@ void GazeEngine::setGazeRedirect(bool _bGazeRedirect) {
 void GazeEngine::setUseCudaGraph(bool _bUseCudaGraph) {
   // If this variable is set, gaze redirection occurs in addition to estimation.
   bUseCudaGraph = _bUseCudaGraph;
+}
+
+void GazeEngine::setUsePinnedMemory(bool _bUsePinnedMemory) {
+  bUsePinnedMemory = _bUsePinnedMemory;
 }
 
 GazeEngine::Err GazeEngine::setNumLandmarks(int n) {

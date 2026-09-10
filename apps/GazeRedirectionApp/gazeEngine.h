@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2020-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2020-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
@@ -151,7 +151,9 @@ class GazeEngine {
   void setFaceStabilization(bool);
   Err setNumLandmarks(int);
   void setGazeRedirect(bool _bGazeRedirect);
+  void setMultiPerson(bool _bMultiPerson); // Set the multi-person gaze redirection parameter.
   void setUseCudaGraph(bool _bUseCudaGraph);
+  void setUsePinnedMemory(bool _bUsePinnedMemory);
   void setEyeSizeSensitivity(unsigned);
   // Set and get functions for look away
   void setEnableLookAway(unsigned);  // Set the enable look away parameter. 
@@ -188,21 +190,23 @@ class GazeEngine {
 
   int getNumLandmarks() { return numLandmarks; }
   int getNumGazeOutputLandmarks() { return num_output_landmarks; }
-  void DrawPose(const cv::Mat& src, const NvAR_Quaternion* pose) const;
-  std::array<float, 2> GetAverageLandmarkPositionInGlSpace() const;
-  void DrawEstimatedGaze(const cv::Mat& src);
+  void DrawPose(const cv::Mat& src, const NvAR_Quaternion* pose, int faceIdx = 0) const;
+  std::array<float, 2> GetAverageLandmarkPositionInGlSpace(int faceIdx = 0) const;
+  void DrawEstimatedGaze(const cv::Mat& src, int faceIdx = 0);
   NvAR_Point3f* getGazeDirectionPoints();
 
   NvCVImage inputImageBuffer{}, tmpImage{}, outputImageBuffer{};
+
+  static const int MAX_OUTPUT_FACES = 8;
 
   NvAR_FeatureHandle faceDetectHandle{}, landmarkDetectHandle{}, gazeRedirectHandle{};
   std::vector<NvAR_Point2f> facial_landmarks;
   std::vector<NvAR_Point2f> gaze_output_landmarks;
   std::vector<float> facial_landmarks_confidence;
-  NvAR_Point3f gaze_direction[2] = {{0.f, 0.f, 0.f}};
-  NvAR_Quaternion head_pose;
-  float gaze_angles_vector[2] = {0.f};
-  float head_translation[3] = {0.f};
+  std::vector<NvAR_Point3f> gaze_direction;     // 2 points (origin, direction) per face
+  std::vector<NvAR_Quaternion> head_pose;       // 1 per face
+  std::vector<float> gaze_angles_vector;        // 2 per face
+  std::vector<float> head_translation;          // 3 per face
   NvAR_RenderingParams* rendering_params{};
   CUstream stream{};
   std::vector<NvAR_Rect> output_bbox_data;
@@ -224,14 +228,19 @@ class GazeEngine {
   bool bStabilizeFace;
   bool bUseOTAU;
   bool bGazeRedirect;
+  bool bMultiPerson;
   bool bUseCudaGraph;
   bool bEnableLookAway;
+  bool bUsePinnedMemory = false;
   char *fdOTAModelPath, *ldOTAModelPath;
+  std::string cacheDir;
+  unsigned int cacheMode = 0;
 
   GazeEngine() {
     batchSize = 1;
     bStabilizeFace = true;
     bGazeRedirect = true;
+    bMultiPerson = false;
     bUseCudaGraph = true;
     numLandmarks = LANDMARKS_INFO[0].numPoints;
     num_output_landmarks = 12;

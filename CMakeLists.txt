@@ -32,6 +32,7 @@ set(ARSDKSampleApps_utils_DIR "${CMAKE_CURRENT_SOURCE_DIR}/utils/")
 set(ARSDKSampleApps_RESOURCES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/")
 
 include(VersionCheck)
+include(VerifySampleResources)
 
 find_package(ARSDK REQUIRED)
 

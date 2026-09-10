@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
 #
 # Permission is hereby granted, free of charge, to any person obtaining a
@@ -23,7 +23,7 @@
 # ActiveSpeakerDetectionApp #
 #############################
 
-set(REQUIRED_FEATURES nvARActiveSpeakerDetection:1.1.1.0)
+set(REQUIRED_FEATURES nvARActiveSpeakerDetection:1.2.0.0)
 foreach(REQUIRED_FEATURE_AND_VERSION IN LISTS REQUIRED_FEATURES)
   verify_app_feature_dependency(${REQUIRED_FEATURE_AND_VERSION} RESULT)
   if(NOT RESULT)
@@ -54,6 +54,8 @@ add_executable(ActiveSpeakerDetectionApp
 
 if(TARGET OpenCV)
   set(OPENCV OpenCV)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|arm64|aarch64")
+  set(OPENCV opencv4120)
 else()
   set(OPENCV opencv346)
 endif()
@@ -114,14 +116,19 @@ foreach(RUN_FILE IN LISTS RUN_FILES)
     $<TARGET_FILE_DIR:ActiveSpeakerDetectionApp>)
 endforeach()
 
-# Add resources and README.md file
-add_custom_command(TARGET ActiveSpeakerDetectionApp POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-  ${CMAKE_CURRENT_SOURCE_DIR}/README.md
+set(ActiveSpeakerDetectionApp_RESOURCE_FILES
   ${ARSDKSampleApps_RESOURCES_DIR}/activeSpeakerDetectionSampleVideo.mp4
   ${ARSDKSampleApps_RESOURCES_DIR}/activeSpeakerDetectionSampleAudio0.wav
   ${ARSDKSampleApps_RESOURCES_DIR}/activeSpeakerDetectionSampleAudio1.wav
   ${ARSDKSampleApps_RESOURCES_DIR}/activeSpeakerDetectionSampleAudioMixed.wav
   ${ARSDKSampleApps_RESOURCES_DIR}/activeSpeakerDetectionSampleDiarization.json
+)
+verify_sample_resources_not_git_lfs_pointers(ActiveSpeakerDetectionApp ${ActiveSpeakerDetectionApp_RESOURCE_FILES})
+
+# Add resources and README.md file
+add_custom_command(TARGET ActiveSpeakerDetectionApp POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+  ${CMAKE_CURRENT_SOURCE_DIR}/README.md
+  ${ActiveSpeakerDetectionApp_RESOURCE_FILES}
   $<TARGET_FILE_DIR:ActiveSpeakerDetectionApp>
 )
