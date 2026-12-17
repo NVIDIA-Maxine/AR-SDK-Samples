@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
@@ -48,6 +48,8 @@
       goto bail;                    \
     }                               \
   } while (0)
+
+static constexpr int kHelpRequested = -1;
 
 bool FLAG_verbose = false;
 bool FLAG_isLandmarks126 = false;
@@ -177,7 +179,7 @@ static int ParseMyArgs(int argc, char** argv) {
           continue;
         } else if (GetFlagArgVal("help", arg, &help)) {  // --help
           Usage();
-          errs = 1;
+          return kHelpRequested;
         } else if (GetFlagArgValAndSplit("src_images", arg, FLAG_srcImages)) {
           continue;
         }
@@ -500,6 +502,7 @@ int main(int argc, char** argv) {
   NvCV_Status nv_errs;
 
   num_errs = ParseMyArgs(argc, argv);
+  if (num_errs == kHelpRequested) return 0;
   if (num_errs) return num_errs;
 
   nv_errs = NvAR_ConfigureLogger(FLAG_logLevel, FLAG_log.c_str(), nullptr, nullptr);

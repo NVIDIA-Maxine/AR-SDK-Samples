@@ -1,0 +1,78 @@
+#!/bin/bash
+
+. ./setup_env.sh
+
+# Check if required arguments are present
+if [ -z "$(echo "$*" | grep "\-\-src_videos")" ]; then
+    echo "Error: Missing required arguments"
+    echo "Usage:"
+    echo "./run_bodydetectiontritonclientapp_offline.sh --src_videos=video0.mp4[,video1.mp4,...] [--verbose]"
+    echo ""
+    echo "Arguments:"
+    echo "  --src_videos=<v0,v1,...>                  Comma separated list of video files"
+    echo "Options:"
+    echo "  --out_dir=<path>                            Directory for output videos and bbox text files (default: .)"
+    echo "  --verbose                                  Print detailed processing information"
+    exit 1
+fi
+
+# The script hard-codes --output_codec=mp4v and --output_format=mp4 below. Track
+# them here (with any user overrides) so we can compute the expected output
+# filenames after the app exits.
+OUTPUT_FORMAT=mp4
+OUTPUT_TAG=output
+SRC_VIDEOS=
+OUT_DIR=.
+MODES=
+
+for arg in "$@"; do
+    case "$arg" in
+        --src_videos=*)      SRC_VIDEOS="${arg#--src_videos=}";;
+        --output_format=*)   OUTPUT_FORMAT="${arg#--output_format=}";;
+        --output_tag=*)      OUTPUT_TAG="${arg#--output_tag=}";;
+        --out_dir=*)         OUT_DIR="${arg#--out_dir=}";;
+        --mode=*)            MODES="${arg#--mode=}";;
+    esac
+done
+
+check_output() {
+    if [ ! -f "$1" ]; then
+        echo "Error: expected output file \"$1\" was not created."
+        return 1
+    fi
+    if [ "${2:-nonempty}" != "allow_empty" ] && [ ! -s "$1" ]; then
+        echo "Error: expected output file \"$1\" was created but is empty."
+        return 1
+    fi
+    size=$(wc -c < "$1" | tr -d ' ')
+    echo "Output file \"$1\" successfully created (${size} bytes)."
+    return 0
+}
+
+# Run BodyDetection triton client app
+./BodyDetectionTritonClientApp --output_codec=mp4v --output_format=mp4 "$@"
+status=$?
+if [ $status -ne 0 ]; then
+    echo "Error: BodyDetectionTritonClientApp failed with exit code $status"
+    exit $status
+fi
+
+# Verify that every expected output video (one per src video) was created.
+# The app derives each output as "<output_tag>_<src_basename>.<output_format>" inside OUT_DIR.
+IFS=',' read -r -a video_array <<< "$SRC_VIDEOS"
+IFS=',' read -r -a mode_array <<< "$MODES"
+for video_index in "${!video_array[@]}"; do
+    input_video="${video_array[$video_index]}"
+    input_name="${input_video##*/}"
+    base_name="${input_name%.*}"
+    expected_out="${OUT_DIR%/}/${OUTPUT_TAG}_${base_name}.${OUTPUT_FORMAT}"
+    check_output "$expected_out" || exit 1
+    text_requirement=nonempty
+    mode="${mode_array[$video_index]:-1}"
+    if [ "$mode" -eq 0 ]; then
+        text_requirement=allow_empty
+    fi
+    check_output "${OUT_DIR%/}/${OUTPUT_TAG}_${base_name}.txt" "$text_requirement" || exit 1
+done
+
+echo "Success: all expected output files were generated."

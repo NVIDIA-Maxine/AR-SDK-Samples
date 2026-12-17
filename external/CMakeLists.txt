@@ -103,14 +103,52 @@ endif()
 #####################
 # Interface to GLFW #
 #####################
-if(NOT TARGET glfw)
-  if(EXISTS ${CMAKE_BINARY_DIR}/extras/GLFW/lib64/libglfw.so)
-    message("glfw3 include: ${CMAKE_BINARY_DIR}/extras/GLFW/include")
-    message("glfw3 lib: ${CMAKE_BINARY_DIR}/extras/GLFW/lib64/libglfw.so")
+if(NOT WIN32 AND NOT TARGET glfw)
+  set(GLFW_STAGED_ROOT ${CMAKE_BINARY_DIR}/extras/GLFW)
+  find_path(GLFW_STAGED_INCLUDE_DIR GLFW/glfw3.h
+    PATHS ${GLFW_STAGED_ROOT}/include
+    NO_DEFAULT_PATH)
+  find_library(GLFW_STAGED_LIBRARY
+    NAMES glfw
+    PATHS ${GLFW_STAGED_ROOT}/lib64 ${GLFW_STAGED_ROOT}/lib
+    NO_DEFAULT_PATH)
+
+  if(GLFW_STAGED_INCLUDE_DIR AND GLFW_STAGED_LIBRARY)
+    message(STATUS "GLFW include: ${GLFW_STAGED_INCLUDE_DIR}")
+    message(STATUS "GLFW library: ${GLFW_STAGED_LIBRARY}")
     add_library(glfw INTERFACE)
-    target_include_directories(glfw INTERFACE
-      ${CMAKE_BINARY_DIR}/extras/GLFW/include)
-    target_link_libraries(glfw INTERFACE
-      ${CMAKE_BINARY_DIR}/extras/GLFW/lib64/libglfw.so)
+    target_include_directories(glfw INTERFACE ${GLFW_STAGED_INCLUDE_DIR})
+    target_link_libraries(glfw INTERFACE ${GLFW_STAGED_LIBRARY})
+  else()
+    find_package(glfw3 QUIET CONFIG)
+    if(TARGET glfw)
+      get_target_property(GLFW_TARGET_IMPORTED glfw IMPORTED)
+      if(GLFW_TARGET_IMPORTED)
+        set_property(TARGET glfw PROPERTY IMPORTED_GLOBAL TRUE)
+      endif()
+    elseif(TARGET glfw3)
+      get_target_property(GLFW3_TARGET_IMPORTED glfw3 IMPORTED)
+      if(GLFW3_TARGET_IMPORTED)
+        set_property(TARGET glfw3 PROPERTY IMPORTED_GLOBAL TRUE)
+      endif()
+      add_library(glfw INTERFACE)
+      target_link_libraries(glfw INTERFACE glfw3)
+    endif()
+
+    if(NOT TARGET glfw)
+      find_path(GLFW_INCLUDE_DIR GLFW/glfw3.h)
+      find_library(GLFW_LIBRARY NAMES glfw glfw3)
+      if(NOT GLFW_INCLUDE_DIR OR NOT GLFW_LIBRARY)
+        message(FATAL_ERROR
+          "GLFW development files were not found. Install libglfw3-dev on Ubuntu, glfw-devel on RHEL, "
+          "or run build_samples.sh to stage GLFW under ${GLFW_STAGED_ROOT}.")
+      endif()
+
+      message(STATUS "GLFW include: ${GLFW_INCLUDE_DIR}")
+      message(STATUS "GLFW library: ${GLFW_LIBRARY}")
+      add_library(glfw INTERFACE)
+      target_include_directories(glfw INTERFACE ${GLFW_INCLUDE_DIR})
+      target_link_libraries(glfw INTERFACE ${GLFW_LIBRARY})
+    endif()
   endif()
 endif()

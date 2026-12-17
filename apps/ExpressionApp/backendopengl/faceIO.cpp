@@ -22,6 +22,7 @@
  */
 
 #include "faceIO.h"
+#include "unicodeUtf8Utils.h"
 #include <algorithm>
 #include <limits>
 #include <math.h>
@@ -151,11 +152,7 @@ static FaceIOErr ReadFileIntoString(const char *file, bool isText, std::string &
   FILE *fd = NULL;
   long z;
   size_t y;
-  #ifndef _MSC_VER
-    fd = fopen(file, (isText ? "r" : "rb"));
-  #else  /* _MSC_VER */
-    BAIL_IF_NONZERO(fopen_s(&fd, file, (isText ? "r" : "rb")), err, kIOErrFileNotFound);
-  #endif /* _MSC_VER */
+  fd = Utf8FileOpen(file, (isText ? "r" : "rb"));  /* file is UTF-8 */
   BAIL_IF_NULL(fd, err, kIOErrFileNotFound);
   fseek(fd, 0L, SEEK_END);
   z = ftell(fd);
@@ -417,12 +414,7 @@ FILE *EOWriter::fileDescriptor() { return pimpl->fd; }
 
 FaceIOErr EOWriter::open(const char *fileName) {
   pimpl->fd = nullptr;
-  #ifndef _MSC_VER
-    pimpl->fd = fopen(fileName, "wb");
-  #else  /* _MSC_VER */
-    if (0 != fopen_s(&pimpl->fd, fileName, "wb"))
-      pimpl->fd = nullptr;
-  #endif /* _MSC_VER */
+  pimpl->fd = Utf8FileOpen(fileName, "wb");  /* fileName is UTF-8 */
   return pimpl->fd ? kIOErrNone : kIOErrWrite;
 }
 
@@ -893,12 +885,7 @@ JSONWriter::~JSONWriter() {
 FaceIOErr JSONWriter::open(const char *file) {
   if (pimpl->fd && pimpl->fd != stdout) (void)(this->close());
   if (file && file[0]) {
-    #ifndef _MSC_VER
-      pimpl->fd = fopen(file, "w");
-    #else  /* _MSC_VER */
-      if (0 != fopen_s(&pimpl->fd, file, "w"))
-        pimpl->fd = nullptr;
-    #endif /* _MSC_VER */
+    pimpl->fd = Utf8FileOpen(file, "w");  /* file is UTF-8 */
   } else {
     pimpl->fd = stdout;
   }
@@ -1695,12 +1682,7 @@ FaceIOErr ReadNVFFaceModel(const char *fileName, FaceIOAdapter *fac) {
   NVFFileHeader header;
   uint32_t size;
 
-#ifndef _MSC_VER
-  fd = fopen(fileName, "rb");
-#else  /* _MSC_VER */
-  if (0 != fopen_s(&fd, fileName, "rb"))
-    fd = nullptr;
-#endif /* _MSC_VER */
+  fd = Utf8FileOpen(fileName, "rb");  /* fileName is UTF-8 */
   if (!fd) {
     PrintIOError(fileName, err = kIOErrFileOpen);
     goto bail;
@@ -2160,12 +2142,7 @@ FaceIOErr ReadEOSFaceModel(const char *shape, unsigned int /*ibugNumLandmarks*/,
       PrintUnknownFormatMessage(shape, "for shape");
       BAIL(err, kIOErrFormat);
     }
-#ifndef _MSC_VER
-    fd = fopen(shape, "rb");
-#else  /* _MSC_VER */
-    if (0 != fopen_s(&fd, shape, "rb"))
-      fd = nullptr;
-#endif /* _MSC_VER */
+    fd = Utf8FileOpen(shape, "rb");  /* shape is UTF-8 */
     if (!fd) {
       PrintIOError(shape, err = kIOErrFileOpen);
       goto bail;
@@ -2195,12 +2172,7 @@ FaceIOErr ReadEOSFaceModel(const char *shape, unsigned int /*ibugNumLandmarks*/,
       PrintUnknownFormatMessage(blendShapes, "for blend shapes");
       BAIL(err, kIOErrFormat);
     }
-#ifndef _MSC_VER
-    fd = fopen(blendShapes, "rb");
-#else  /* _MSC_VER */
-    if (0 != fopen_s(&fd, blendShapes, "rb"))
-      fd = nullptr;
-#endif /* _MSC_VER */
+    fd = Utf8FileOpen(blendShapes, "rb");  /* blendShapes is UTF-8 */
     if (!fd) {
       PrintIOError(blendShapes, err = kIOErrFileOpen);
       goto bail;

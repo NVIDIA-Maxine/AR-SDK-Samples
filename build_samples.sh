@@ -615,19 +615,19 @@ then
     # fail on error
     set -e
 
-    if [ "$OS" = "rhel8" ]
+    if [ "$OS" = "rhel8" ] || [ "$OS" = "rhel9" ]
     then
         if $_USE_PREREQ
         then
-            if [ -e $_INSTALLDIR/extras/GLFW/lib64/libglfw3.so ]
+            if [ -e $_INSTALLDIR/extras/GLFW/lib64/libglfw.so ]
             then
                 echo "pregenerated prerequisite ok: glfw3"
             else
-                echo "not found: $_INSTALLDIR/extras/GLFW/lib64/libglfw3.so"
+                echo "not found: $_INSTALLDIR/extras/GLFW/lib64/libglfw.so"
                 die "*** MISSING pregenerated: glfw3"
             fi
         # glfw not avail
-        elif [ -e $_INSTALLDIR/extras/GLFW/lib64/libglfw3.so ] && ! $_FORCE
+        elif [ -e $_INSTALLDIR/extras/GLFW/lib64/libglfw.so ] && ! $_FORCE
         then
             echo "glfw3: already exists"
         else

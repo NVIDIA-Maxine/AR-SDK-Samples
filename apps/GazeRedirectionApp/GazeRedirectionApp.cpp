@@ -31,6 +31,9 @@
 #include <cmath>
 #include <ctime>
 #include <fstream>
+#include <string>
+#include <utility>
+#include <vector>
 #include <iomanip>
 #include <iostream>
 
@@ -39,6 +42,7 @@
 #include "nvAR_defs.h"
 #include "opencv2/opencv.hpp"
 #include "renderingUtils.h"
+#include "unicodeUtf8Utils.h"
 
 #if CV_MAJOR_VERSION >= 4
 #define CV_CAP_PROP_FRAME_WIDTH cv::CAP_PROP_FRAME_WIDTH
@@ -418,7 +422,7 @@ class DoApp {
   DoApp();
   ~DoApp();
 
-  void stop();
+  Err stop();
   Err initGazeEngine(const char* model_path = nullptr, bool is_Landmarks_126 = false, bool gaze_redirect = true, bool multi_person = false,
                      unsigned eyesize_sensitivity = 3, bool use_CudaGraph = false, bool enable_lookAway = false,
                      unsigned lookaway_offset_max = 5, unsigned lookaway_interval_range = 8,
@@ -448,6 +452,8 @@ class DoApp {
   void getFPS();
   static const char* errorStringFromCode(Err code);
 
+  // Must be declared before `cap` so that it is destroyed after the video is closed.
+  TempFileRemover inputLink;
   cv::VideoCapture cap{};
   cv::Mat frame, outputFrame;
 
@@ -457,6 +463,9 @@ class DoApp {
   const int lookAwayIntervalRangeUpperBound = 600;
   int lookAwayIntervalMinFrames, lookAwayIntervalRangeFrames;
   cv::VideoWriter gazeRedirectOutputVideo{};
+  // (name written, requested name) of output videos written under an ASCII temporary name; renamed in stop().
+  std::vector<std::pair<std::string, std::string>> pendingRenames;
+  bool openOutputVideo(cv::VideoWriter* writer, const std::string& file, int codec, double fps, const cv::Size& size);
   int frameIndex;
   static const char windowTitle[];
   double frameTime;
@@ -601,16 +610,28 @@ DoApp::Err DoApp::initGazeEngine(const char* model_path, bool is_Landmarks_126, 
   return doAppErr(nvErr);
 }
 
-void DoApp::stop() {
+DoApp::Err DoApp::stop() {
   gaze_ar_engine.destroyGazeRedirectionFeature();
 
   if (FLAG_offlineMode) {
     gazeRedirectOutputVideo.release();
   }
   cap.release();
+  // The videos are closed now, so those written under a temporary name can get their requested name.
+  Err renameErr = Err::errNone;
+  for (const auto& names : pendingRenames) {
+    if (!AnsiRenameToUtf8(names.first.c_str(), names.second.c_str())) {
+      // Keep the written video under its temporary name rather than delete the only copy.
+      printf("ERROR: Unable to rename \"%s\" to \"%s\"; the output is left in \"%s\"\n", names.first.c_str(),
+             names.second.c_str(), names.first.c_str());
+      renameErr = Err::errGeneral;
+    }
+  }
+  pendingRenames.clear();
 #ifdef VISUALIZE
   cv::destroyAllWindows();
 #endif  // VISUALIZE
+  return renameErr;
 }
 
 void DoApp::drawBBoxes(const cv::Mat& src, NvAR_Rect* output_bbox) {
@@ -949,8 +970,23 @@ DoApp::Err DoApp::initCamera(const char* camRes, unsigned int camID) {
   return errNone;
 }
 
+// Open an output video given its UTF-8 name. OpenCV takes ANSI names on Windows, so a name that cannot be expressed
+// in the system code page is written under an ASCII temporary name and renamed in stop(), once the video is closed.
+bool DoApp::openOutputVideo(cv::VideoWriter* writer, const std::string& file, int codec, double fps,
+                            const cv::Size& size) {
+  // OpenCV takes ANSI names on Windows: a name that cannot be expressed in the system code page is written under an
+  // ASCII temporary name, and renamed in stop() once the video is closed.
+  bool needsRename = false;
+  const std::string native = Utf8ToAnsiWritePath(file.c_str(), &needsRename);
+  if (native.empty() || !writer->open(native, codec, fps, size)) return false;
+  if (needsRename) pendingRenames.emplace_back(native, file);
+  return true;
+}
+
 DoApp::Err DoApp::initOfflineMode(const char* inputFilename, const char* outputFilename) {
-  if (cap.open(inputFilename)) {
+  // OpenCV takes ANSI names on Windows: convert the UTF-8 name, if needed through a temporary ASCII-named link/copy.
+  const std::string nativeInput = Utf8ToAnsiPath(inputFilename, &inputLink.name);
+  if (!nativeInput.empty() && cap.open(nativeInput)) {
     inputWidth = (int)cap.get(CV_CAP_PROP_FRAME_WIDTH);
     inputHeight = (int)cap.get(CV_CAP_PROP_FRAME_HEIGHT);
     gaze_ar_engine.setInputImageWidth(inputWidth);
@@ -970,14 +1006,14 @@ DoApp::Err DoApp::initOfflineMode(const char* inputFilename, const char* outputF
   }
   fgzOutputVideoName = outputFilePrefix;
   if (splitScreenView && FLAG_gazeRedirect) {
-    if (!gazeRedirectOutputVideo.open(fgzOutputVideoName, StringToFourcc(FLAG_captureCodec), cap.get(CV_CAP_PROP_FPS),
-                                      cv::Size(inputWidth * 2, inputHeight))) {
+    if (!openOutputVideo(&gazeRedirectOutputVideo, fgzOutputVideoName, StringToFourcc(FLAG_captureCodec),
+                         cap.get(CV_CAP_PROP_FPS), cv::Size(inputWidth * 2, inputHeight))) {
       printf("ERROR: Unable to open the output video file \"%s\" \n", fgzOutputVideoName.c_str());
       return Err::errGeneral;
     }
   } else {
-    if (!gazeRedirectOutputVideo.open(fgzOutputVideoName, StringToFourcc(FLAG_captureCodec), cap.get(CV_CAP_PROP_FPS),
-                                      cv::Size(inputWidth, inputHeight))) {
+    if (!openOutputVideo(&gazeRedirectOutputVideo, fgzOutputVideoName, StringToFourcc(FLAG_captureCodec),
+                         cap.get(CV_CAP_PROP_FPS), cv::Size(inputWidth, inputHeight))) {
       printf("ERROR: Unable to open the output video file \"%s\" \n", fgzOutputVideoName.c_str());
       return Err::errGeneral;
     }
@@ -1176,7 +1212,7 @@ const char* DoApp::errorStringFromCode(DoApp::Err code) {
  * main
  ********************************************************************************/
 
-int main(int argc, char** argv) {
+static int SamplesMain(int argc, char** argv) {
   // Parse the arguments
   int nErrs = ParseMyArgs(argc, argv);
   if (0 != nErrs) {
@@ -1215,7 +1251,26 @@ int main(int argc, char** argv) {
   BAIL_IF_ERR(doErr);
 
 bail:
+  {
+    const DoApp::Err stopErr = app.stop();  // Closes the videos and gives temporarily-named outputs their names
+    if (!doErr) doErr = stopErr;
+  }
   if (doErr) printf("ERROR: %s\n", app.errorStringFromCode(doErr));
-  app.stop();
   return (int)doErr;
 }
+
+#ifdef _WIN32
+// On Windows, main() receives the arguments in the ANSI code page. Take them as UTF-16 and pass them on as UTF-8, so
+// that file names and the model path may contain any character.
+int wmain(int argc, wchar_t* wargv[]) {
+  std::vector<std::string> u8args(argc);
+  std::vector<char*> u8argv(argc);
+  for (int i = 0; i < argc; ++i) {
+    u8args[i] = WideToUtf8(wargv[i]);
+    u8argv[i] = &u8args[i][0];
+  }
+  return SamplesMain(argc, u8argv.data());
+}
+#else
+int main(int argc, char** argv) { return SamplesMain(argc, argv); }
+#endif

@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "meshRenderer.h"
@@ -35,6 +36,7 @@
 #include "nvAR_defs.h"
 #include "nvCVOpenCV.h"
 #include "opencv2/opencv.hpp"
+#include "unicodeUtf8Utils.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -344,7 +346,7 @@ enum {
 
 static bool FileExists(const char* fileName) {
 #ifdef _MSC_VER
-  DWORD attributes = GetFileAttributesA(fileName);
+  DWORD attributes = GetFileAttributesW(Utf8ToWide(fileName).c_str());  // fileName is UTF-8
   return attributes != INVALID_FILE_ATTRIBUTES;
 #else   // !MSC_VER
   struct stat statBuf;
@@ -423,8 +425,10 @@ class App {
   };
   CUstream _stream = 0;
   cv::Mat _ocvSrcImg, _ocvDstImg;  // _ocvSrcImg is allocated, _ocvDstImg is just a wrapper
+  TempFileRemover _inFileLink;  // Declared before _vidIn so that the capture is closed before the link is removed
   cv::VideoCapture _vidIn{};
   cv::VideoWriter _vidOut{};
+  std::vector<std::pair<std::string, std::string>> _pendingRenames;  // {temporary ANSI name, requested UTF-8 name}
   double _frameRate;
   int _miniX, _miniY, _renderX, _renderY, _plotX, _plotY;
   NvAR_FaceMesh _arMesh{nullptr, 0, nullptr, 0};
@@ -545,7 +549,9 @@ const char* App::_exprAbbr[][4] = {
 
 NvCV_Status App::setInputVideo(const std::string& file) {
   // opencv2/vidioio.hpp
-  if (!_vidIn.open(file)) return (NvCV_Status)APP_ERR_OPEN;
+  // OpenCV takes ANSI names on Windows; use a name it can open if the UTF-8 name is not representable.
+  const std::string nativeFile = Utf8ToAnsiPath(file.c_str(), &_inFileLink.name);
+  if (nativeFile.empty() || !_vidIn.open(nativeFile)) return (NvCV_Status)APP_ERR_OPEN;
   _frameRate = _vidIn.get(CV_CAP_PROP_FPS);
   _videoWidth = (unsigned)_vidIn.get(CV_CAP_PROP_FRAME_WIDTH);
   _videoHeight = (unsigned)_vidIn.get(CV_CAP_PROP_FRAME_HEIGHT);
@@ -614,8 +620,15 @@ NvCV_Status App::openOutputVideo(int codec, double fps, unsigned width, unsigned
     _outFile.assign(_inFile, 0, _inFile.size() - 4);
     _outFile += "_out.mp4";
   }
-  _vidOut.open(_outFile, codec, fps, sz, true);
-  return _vidOut.isOpened() ? NVCV_SUCCESS : NvFromAppErr(APP_ERR_OPEN);
+  // OpenCV takes ANSI names on Windows: a name that cannot be expressed in the system code page is written under an
+  // ASCII temporary name, and renamed in stop() once the video is closed.
+  bool needsRename = false;
+  const std::string nativeOut = Utf8ToAnsiWritePath(_outFile.c_str(), &needsRename);
+  if (nativeOut.empty()) return NvFromAppErr(APP_ERR_OPEN);
+  _vidOut.open(nativeOut, codec, fps, sz, true);
+  if (!_vidOut.isOpened()) return NvFromAppErr(APP_ERR_OPEN);
+  if (needsRename) _pendingRenames.emplace_back(nativeOut, _outFile);
+  return NVCV_SUCCESS;
 }
 
 NvCV_Status App::stop() {
@@ -624,6 +637,17 @@ NvCV_Status App::stop() {
 #endif  // _ENABLE_UI
   if (_vidOut.isOpened()) _vidOut.release();
   if (_vidIn.isOpened()) _vidIn.release();
+  // The video is closed now, so one written under a temporary name can get its requested name.
+  NvCV_Status renameErr = NVCV_SUCCESS;
+  for (const auto& names : _pendingRenames) {
+    if (!AnsiRenameToUtf8(names.first.c_str(), names.second.c_str())) {
+      // Keep the written video under its temporary name rather than delete the only copy.
+      printf("ERROR: Unable to rename \"%s\" to \"%s\"; the output is left in \"%s\"\n", names.first.c_str(),
+             names.second.c_str(), names.first.c_str());
+      renameErr = NvFromAppErr(APP_ERR_OPEN);
+    }
+  }
+  _pendingRenames.clear();
   if (_featureHan) NvAR_Destroy(_featureHan);
   if (_renderer) _renderer->destroy();
   if (_stream) {
@@ -634,7 +658,7 @@ NvCV_Status App::stop() {
   _featureHan = nullptr;
   _inFile.clear();
   _outFile.clear();
-  return NVCV_SUCCESS;
+  return renameErr;
 }
 
 const char* App::getErrorStringFromCode(NvCV_Status err) {
@@ -1265,7 +1289,7 @@ NvCV_Status App::togglePoseMode() {
  * main
  ********************************************************************************/
 
-int main(int argc, char** argv) {
+static int SamplesMain(int argc, char** argv) {
   NvCV_Status err = NVCV_SUCCESS;
   App app;
   int nErrs;
@@ -1332,6 +1356,27 @@ int main(int argc, char** argv) {
   BAIL_IF_ERR(err);
 
 bail:
+  {
+    // Closes the videos and gives temporarily-named outputs their names; also on the error paths.
+    const NvCV_Status stopErr = app.stop();
+    if (!err) err = stopErr;
+  }
   if (err) printf("ERROR: %s\n", app.getErrorStringFromCode(err));
   return (int)err;
 }
+
+#ifdef _WIN32
+// On Windows, main() receives the arguments in the ANSI code page. Take them as UTF-16 and pass them on as UTF-8, so
+// that file names and the model path may contain any character.
+int wmain(int argc, wchar_t* wargv[]) {
+  std::vector<std::string> u8args(argc);
+  std::vector<char*> u8argv(argc);
+  for (int i = 0; i < argc; ++i) {
+    u8args[i] = WideToUtf8(wargv[i]);
+    u8argv[i] = &u8args[i][0];
+  }
+  return SamplesMain(argc, u8argv.data());
+}
+#else
+int main(int argc, char** argv) { return SamplesMain(argc, argv); }
+#endif

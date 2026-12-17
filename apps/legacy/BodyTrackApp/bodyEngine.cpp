@@ -78,10 +78,6 @@ BodyEngine::Err BodyEngine::createBodyDetectionFeature(const char* modelPath, CU
   nvErr = NvAR_SetU32(bodyDetectHandle, NvAR_Parameter_Config(Temporal), bStabilizeBody);
   BAIL_IF_CVERR(nvErr, err, BodyEngine::Err::errParameter);
 
-  // This app renders one subject, so ask for the single-person box selection that Temporal smooths.
-  nvErr = NvAR_SetU32(bodyDetectHandle, NvAR_Parameter_Config(BatchSize), 1);
-  BAIL_IF_CVERR(nvErr, err, BodyEngine::Err::errParameter);
-
   if (!cacheDir.empty()) {
     nvErr = NvAR_SetString(bodyDetectHandle, NvAR_Parameter_Config(ModelCacheDir), cacheDir.c_str());
     BAIL_IF_CVERR(nvErr, err, BodyEngine::Err::errParameter);
@@ -163,8 +159,9 @@ bail:
 BodyEngine::Err BodyEngine::initFeatureIOParams() {
   BodyEngine::Err err = BodyEngine::Err::errNone;
 
+  const unsigned input_mem_space = use_pinned_memory ? NVCV_CPU_PINNED : NVCV_GPU;
   NvCV_Status cvErr = NvCVImage_Alloc(&inputImageBuffer, input_image_width, input_image_height, NVCV_BGR, NVCV_U8,
-                                      NVCV_CHUNKY, NVCV_GPU, 1);
+                                      NVCV_CHUNKY, input_mem_space, 1);
 
   BAIL_IF_CVERR(cvErr, err, BodyEngine::Err::errInitialization);
 
@@ -173,15 +170,12 @@ BodyEngine::Err BodyEngine::initFeatureIOParams() {
     if (err != Err::errNone) {
       printf("ERROR: An error has occured while setting input, output parmeters for Body Detection\n");
     }
-  }
-  else if (appMode == keyPointDetection) {
+  } else if (appMode == keyPointDetection) {
     err = initKeyPointDetectionIOParams(&inputImageBuffer);
     if (err != Err::errNone) {
       printf("ERROR: An error has occured while setting input, output parmeters for KeyPoint Detection\n");
     }
   }
-  return err;
-
 bail:
   return err;
 }
@@ -263,17 +257,17 @@ BodyEngine::Err BodyEngine::initKeyPointDetectionIOParams(NvCVImage* inBuf) {
   }
   else {
       output_bbox_data.assign(25, { 0.f, 0.f, 0.f, 0.f });
-      output_bbox_conf_data.assign(25, 0.f);
       output_bboxes.boxes = output_bbox_data.data();
       output_bboxes.max_boxes = (uint8_t)output_bbox_data.size();
       output_bboxes.num_boxes = 0;
       nvErr = NvAR_SetObject(keyPointDetectHandle, NvAR_Parameter_Output(BoundingBoxes), &output_bboxes, sizeof(NvAR_BBoxes));
       BAIL_IF_CVERR(nvErr, err, BodyEngine::Err::errParameter);
-
-      nvErr = NvAR_SetF32Array(keyPointDetectHandle, NvAR_Parameter_Output(BoundingBoxesConfidence),
-          output_bbox_conf_data.data(), output_bboxes.max_boxes);
-      BAIL_IF_CVERR(nvErr, err, BodyEngine::Err::errParameter); 
   } 
+
+  output_bbox_conf_data.assign(25, 0.f);
+  nvErr = NvAR_SetF32Array(keyPointDetectHandle, NvAR_Parameter_Output(BoundingBoxesConfidence),
+                           output_bbox_conf_data.data(), static_cast<int>(output_bbox_conf_data.size()));
+  BAIL_IF_CVERR(nvErr, err, BodyEngine::Err::errParameter);
 
 bail:
   return err;
@@ -443,12 +437,14 @@ unsigned BodyEngine::findLargestBodyBox(NvAR_Rect& bodyBox, int /*variant*/) {
 
 unsigned BodyEngine::acquireBodyBox(cv::Mat& src, NvAR_Rect& bodyBox, int variant) {
   unsigned n = 0;
-  NvCVImage fxSrcChunkyCPU;
-  (void)NVWrapperForCVMat(&src, &fxSrcChunkyCPU);
-  NvCV_Status cvErr = NvCVImage_Transfer(&fxSrcChunkyCPU, &inputImageBuffer, 1.0f, stream, &tmpImage);
+  if (!use_pinned_memory) {
+    NvCVImage fxSrcChunkyCPU;
+    (void)NVWrapperForCVMat(&src, &fxSrcChunkyCPU);
+    NvCV_Status cvErr = NvCVImage_Transfer(&fxSrcChunkyCPU, &inputImageBuffer, 1.0f, stream, &tmpImage);
 
-  if (NVCV_SUCCESS != cvErr) {
-    return n;
+    if (NVCV_SUCCESS != cvErr) {
+      return n;
+    }
   }
 
   n = findLargestBodyBox(bodyBox, variant);
@@ -458,12 +454,14 @@ unsigned BodyEngine::acquireBodyBox(cv::Mat& src, NvAR_Rect& bodyBox, int varian
 unsigned BodyEngine::acquireBodyBoxAndKeyPoints(cv::Mat& src, NvAR_Point2f* refMarks, NvAR_Point3f* refKeyPoints3D,
                                                 NvAR_Quaternion* refJointAngles, NvAR_BBoxes* refBodyBoxes, int /*variant*/) {
   unsigned n = 0;
-  NvCVImage fxSrcChunkyCPU;
-  (void)NVWrapperForCVMat(&src, &fxSrcChunkyCPU);
-  NvCV_Status cvErr = NvCVImage_Transfer(&fxSrcChunkyCPU, &inputImageBuffer, 1.0f, stream, &tmpImage);
+  if (!use_pinned_memory) {
+    NvCVImage fxSrcChunkyCPU;
+    (void)NVWrapperForCVMat(&src, &fxSrcChunkyCPU);
+    NvCV_Status cvErr = NvCVImage_Transfer(&fxSrcChunkyCPU, &inputImageBuffer, 1.0f, stream, &tmpImage);
 
-  if (NVCV_SUCCESS != cvErr) {
-    return n;
+    if (NVCV_SUCCESS != cvErr) {
+      return n;
+    }
   }
 #ifdef DEBUG_PERF_RUNTIME
   auto start = std::chrono::high_resolution_clock::now();
@@ -493,12 +491,14 @@ unsigned BodyEngine::acquireBodyBoxAndKeyPoints(cv::Mat& src, NvAR_Point2f* refM
 unsigned BodyEngine::acquireBodyBoxAndKeyPoints(cv::Mat& src, NvAR_Point2f* refMarks, NvAR_Point3f* refKeyPoints3D,
     NvAR_Quaternion* refJointAngles, NvAR_TrackingBBoxes* refBodyBoxes, int /*variant*/) {
     unsigned n = 0;
-    NvCVImage fxSrcChunkyCPU;
-    (void)NVWrapperForCVMat(&src, &fxSrcChunkyCPU);
-    NvCV_Status cvErr = NvCVImage_Transfer(&fxSrcChunkyCPU, &inputImageBuffer, 1.0f, stream, &tmpImage);
+    if (!use_pinned_memory) {
+        NvCVImage fxSrcChunkyCPU;
+        (void)NVWrapperForCVMat(&src, &fxSrcChunkyCPU);
+        NvCV_Status cvErr = NvCVImage_Transfer(&fxSrcChunkyCPU, &inputImageBuffer, 1.0f, stream, &tmpImage);
 
-    if (NVCV_SUCCESS != cvErr) {
-        return n;
+        if (NVCV_SUCCESS != cvErr) {
+            return n;
+        }
     }
 #ifdef DEBUG_PERF_RUNTIME
     auto start = std::chrono::high_resolution_clock::now();
@@ -543,6 +543,8 @@ BodyEngine::Err BodyEngine::setFocalLength(float _bFocalLength) {
 }
 
 void BodyEngine::useCudaGraph(bool _bUseCudaGraph) { bUseCudaGraph = _bUseCudaGraph; }
+
+void BodyEngine::setUsePinnedMemory(bool enable) { use_pinned_memory = enable; }
 void BodyEngine::enablePeopleTracking(bool _bEnablePeopleTracking, unsigned int _shadowTrackingAge, unsigned int _probationAge, unsigned int _maxTargetsTracked) {
     bEnablePeopleTracking = _bEnablePeopleTracking; 
     shadowTrackingAge = _shadowTrackingAge;

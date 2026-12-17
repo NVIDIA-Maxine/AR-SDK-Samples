@@ -110,6 +110,7 @@ if(NOT TARGET nvARPose)
     add_library(NVCVImage STATIC
       ${ARSDK_ROOT}/nvar/src/nvCVImageProxy.cpp
       ${ARSDK_ROOT}/nvar/include/nvCVImage.h
+      ${ARSDK_ROOT}/nvar/include/nvCVImage_version.h
       ${ARSDK_ROOT}/nvar/include/nvCVStatus.h)
     target_include_directories(NVCVImage PUBLIC ${ARSDK_ROOT}/nvar/include)
     set(NVCVImage_IMPORT_LIBRARY NVCVImage)

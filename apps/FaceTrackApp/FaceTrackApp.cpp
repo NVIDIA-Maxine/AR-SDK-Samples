@@ -33,12 +33,16 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "faceEngine.h"
 #include "nvAR.h"
 #include "nvAR_defs.h"
 #include "opencv2/opencv.hpp"
 #include "renderingUtils.h"
+#include "unicodeUtf8Utils.h"
 
 #if CV_MAJOR_VERSION >= 4
 #define CV_CAP_PROP_FRAME_WIDTH cv::CAP_PROP_FRAME_WIDTH
@@ -339,7 +343,7 @@ class DoApp {
   DoApp();
   ~DoApp();
 
-  void stop();
+  Err stop();
   Err initFaceEngine(const char* modelPath = nullptr, bool isLandmarks126 = false, int mode = 0);
   Err initCamera(const char* camRes = nullptr);
   Err initOfflineMode(const char* inputFilename = nullptr, const char* outputFilename = nullptr);
@@ -359,10 +363,15 @@ class DoApp {
   void getFPS();
   static const char* errorStringFromCode(Err code);
 
+  // Must be declared before `cap` so that it is destroyed after the video is closed.
+  TempFileRemover inputLink;
   cv::VideoCapture cap{};
   cv::Mat frame, outputFrame;
   int inputWidth, inputHeight;
   cv::VideoWriter faceDetectOutputVideo{}, landMarkOutputVideo{};
+  // (name written, requested name) of output videos written under an ASCII temporary name; renamed in stop().
+  std::vector<std::pair<std::string, std::string>> pendingRenames;
+  bool openOutputVideo(cv::VideoWriter* writer, const std::string& file, int codec, double fps, const cv::Size& size);
   int frameIndex;
   static const char windowTitle[];
   double frameTime;
@@ -455,7 +464,7 @@ DoApp::Err DoApp::initFaceEngine(const char* modelPath, bool isNumLandmarks126, 
   return doAppErr(nvErr);
 }
 
-void DoApp::stop() {
+DoApp::Err DoApp::stop() {
   face_ar_engine.destroyFeatures();
 
   if (FLAG_offlineMode) {
@@ -463,9 +472,21 @@ void DoApp::stop() {
     landMarkOutputVideo.release();
   }
   cap.release();
+  // The videos are closed now, so those written under a temporary name can get their requested name.
+  Err renameErr = Err::errNone;
+  for (const auto& names : pendingRenames) {
+    if (!AnsiRenameToUtf8(names.first.c_str(), names.second.c_str())) {
+      // Keep the written video under its temporary name rather than delete the only copy.
+      printf("ERROR: Unable to rename \"%s\" to \"%s\"; the output is left in \"%s\"\n", names.first.c_str(),
+             names.second.c_str(), names.first.c_str());
+      renameErr = Err::errGeneral;
+    }
+  }
+  pendingRenames.clear();
 #ifdef VISUALIZE
   cv::destroyAllWindows();
 #endif  // VISUALIZE
+  return renameErr;
 }
 
 void DoApp::DrawBBoxes(const cv::Mat& src, NvAR_Rect* output_bbox) {
@@ -766,8 +787,23 @@ DoApp::Err DoApp::initCamera(const char* camRes) {
   return errNone;
 }
 
+// Open an output video given its UTF-8 name. OpenCV takes ANSI names on Windows, so a name that cannot be expressed
+// in the system code page is written under an ASCII temporary name and renamed in stop(), once the video is closed.
+bool DoApp::openOutputVideo(cv::VideoWriter* writer, const std::string& file, int codec, double fps,
+                            const cv::Size& size) {
+  // OpenCV takes ANSI names on Windows: a name that cannot be expressed in the system code page is written under an
+  // ASCII temporary name, and renamed in stop() once the video is closed.
+  bool needsRename = false;
+  const std::string native = Utf8ToAnsiWritePath(file.c_str(), &needsRename);
+  if (native.empty() || !writer->open(native, codec, fps, size)) return false;
+  if (needsRename) pendingRenames.emplace_back(native, file);
+  return true;
+}
+
 DoApp::Err DoApp::initOfflineMode(const char* inputFilename, const char* outputFilename) {
-  if (cap.open(inputFilename)) {
+  // OpenCV takes ANSI names on Windows: convert the UTF-8 name, if needed through a temporary ASCII-named link/copy.
+  const std::string nativeInput = Utf8ToAnsiPath(inputFilename, &inputLink.name);
+  if (!nativeInput.empty() && cap.open(nativeInput)) {
     inputWidth = (int)cap.get(CV_CAP_PROP_FRAME_WIDTH);
     inputHeight = (int)cap.get(CV_CAP_PROP_FRAME_HEIGHT);
     face_ar_engine.setInputImageWidth(inputWidth);
@@ -795,11 +831,11 @@ DoApp::Err DoApp::initOfflineMode(const char* inputFilename, const char* outputF
     const unsigned long long frameCount = (unsigned long long)cap.get(CV_CAP_PROP_FRAME_COUNT);
     printf("codec='%.4s' fps=%.8g frameCount=%llu\n", (const char*)&codec, fps, frameCount);
   }
-  if (!faceDetectOutputVideo.open(fdOutputVideoName, codec, fps, frameSize)) {
+  if (!openOutputVideo(&faceDetectOutputVideo, fdOutputVideoName, codec, fps, frameSize)) {
     printf("ERROR: Unable to open the output video file \"%s\" \n", fdOutputVideoName.c_str());
     return Err::errGeneral;
   }
-  if (!landMarkOutputVideo.open(fldOutputVideoName, codec, fps, frameSize)) {
+  if (!openOutputVideo(&landMarkOutputVideo, fldOutputVideoName, codec, fps, frameSize)) {
     printf("ERROR: Unable to open the output video file \"%s\" \n", fldOutputVideoName.c_str());
     return Err::errGeneral;
   }
@@ -968,7 +1004,7 @@ const char* DoApp::errorStringFromCode(DoApp::Err code) {
  * main
  ********************************************************************************/
 
-int main(int argc, char** argv) {
+static int SamplesMain(int argc, char** argv) {
   // Parse the arguments
   int nErrs = ParseMyArgs(argc, argv);
   if (0 != nErrs) {
@@ -1020,8 +1056,27 @@ int main(int argc, char** argv) {
   BAIL_IF_ERR(doErr);
 
 bail:
+  {
+    const DoApp::Err stopErr = app.stop();  // Closes the videos and gives temporarily-named outputs their names
+    if (!doErr) doErr = stopErr;
+  }
   if (doErr) printf("ERROR: %s\n", app.errorStringFromCode(doErr));
-  app.stop();
   return (int)doErr;
 }
+
+#ifdef _WIN32
+// On Windows, main() receives the arguments in the ANSI code page. Take them as UTF-16 and pass them on as UTF-8, so
+// that file names and the model path may contain any character.
+int wmain(int argc, wchar_t* wargv[]) {
+  std::vector<std::string> u8args(argc);
+  std::vector<char*> u8argv(argc);
+  for (int i = 0; i < argc; ++i) {
+    u8args[i] = WideToUtf8(wargv[i]);
+    u8argv[i] = &u8args[i][0];
+  }
+  return SamplesMain(argc, u8argv.data());
+}
+#else
+int main(int argc, char** argv) { return SamplesMain(argc, argv); }
+#endif
  

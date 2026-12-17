@@ -29,6 +29,7 @@
 #include <imgui_internal.h>
 #include "nvAR_defs.h"
 #include "expressionAppUI.h"
+#include "unicodeUtf8Utils.h"
 
 #define CTL(x)                      ((x) & 0x1F)
 
@@ -433,7 +434,11 @@ void ExpressionAppUI::loadConfgFromFile(const char* filePath) {
   else {
     fileName = filePath;
   }
+#ifdef _WIN32
+  configFile.open(Utf8ToWide(fileName.c_str()).c_str());  // fileName is UTF-8
+#else
   configFile.open(fileName.c_str());
+#endif
 
   if (configFile) {
     auto settings = nlohmann::json::parse(configFile); {

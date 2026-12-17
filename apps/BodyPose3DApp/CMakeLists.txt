@@ -24,7 +24,7 @@
 #################
 
 
-set(REQUIRED_FEATURES nvAR3DBodyPoseEstimation:1.2.0.0 nvARBodyDetection:1.2.0.0)
+set(REQUIRED_FEATURES nvAR3DBodyPoseEstimation:1.2.1.0 nvARBodyDetection:1.2.1.0)
 foreach(REQUIRED_FEATURE_AND_VERSION IN LISTS REQUIRED_FEATURES)
   verify_app_feature_dependency(${REQUIRED_FEATURE_AND_VERSION} RESULT)
   if(NOT RESULT)
@@ -45,6 +45,12 @@ endif()
 
 set(APP_SRCS
   BodyPose3DApp.cpp
+  ../../utils/bodyPoseGlbExporter.cpp
+  ../../utils/bodyPoseGlbExporter.h
+  ../../utils/bodyPoseGlbMeshAsset.cpp
+  ../../utils/bodyPoseGlbMeshAsset.h
+  ../../utils/unicodeUtf8Utils.cpp
+  ../../utils/unicodeUtf8Utils.h
 )
 
 add_executable(BodyPose3DApp
@@ -63,6 +69,7 @@ endif()
 target_link_libraries(BodyPose3DApp PRIVATE
   ${OPENCV}
   ${CMAKE_DL_LIBS}
+  GLM
   nvARPose
   NVCVImage
 )

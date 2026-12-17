@@ -43,12 +43,15 @@ Command Line Arguments
 |-----------------------------|-------------|
 | `--verbose[={true\|false}]` | Enable verbose output (default: false) |
 | `--show[={true\|false}]`    | Show output video window (default: false) |
+| `--use_pinned_memory[={true\|false}]` | Use `NVCV_CPU_PINNED` (page-locked) memory for input and output images. Recommended on WoA (iGPU systems; shared CPU/GPU memory) to avoid extra host↔device copies. Default is false. |
 | `--in_video=<path>`         | Input video file path (required) |
 | `--in_audios=<a0,a1,...>`   | Comma-separated WAV paths (required). With `--diarization`, exactly one mix-down file is expected; logical channels are derived from diarization speaker IDs. |
 | `--out_video=<path>`        | Output video file path (default: `activeSpeakerDetectionOutput.mp4`) |
 | `--out_json=<path>`         | Output JSONL file path (optional) |
 | `--codec=<fourcc>`          | FOURCC for output video (default: `mp4v`; e.g. `avc1` for H.264) |
 | `--model_path=<path>`       | Directory containing the TRT models (required) |
+| `--cache_dir=<path>`        | Model cache directory (default: `model_path/cache`). WoA only (e.g. RTX Spark). |
+| `--cache_mode={0\|1\|2}`    | Model cache mode: `0`=Auto (default), `1`=Disabled, `2`=ForceRegenerate. WoA only (e.g. RTX Spark). |
 | `--log=<file>`              | Log SDK errors to file, `"stderr"` or `""` (default: `stderr`) |
 | `--log_level=<N>`           | Log level: `{0, 1, 2, 3}` = `{FATAL, ERROR, WARNING, INFO}` (default: 1) |
 | `--sync_tolerance=<f>`      | Min sync score [0, 1] to consider speaking (`-1` = unset, use SDK default) |
@@ -108,6 +111,12 @@ Without `--diarization`, denoiser VAD with low voice activity smoothing is enabl
 With `--diarization`, audio filtering is disabled and high voice activity smoothing is used
 when smoothing is enabled.
 
+Pinned Input Memory
+-------------------
+
+Use `--use_pinned_memory` on shared-memory systems such as Windows on Arm to decode directly into mapped,
+page-locked host memory. The feature consumes the mapped input without a separate CPU-to-GPU image transfer.
+
 Output
 ------
 
@@ -127,8 +136,8 @@ The application generates an output video file with:
 FFmpeg Video Backend (Optional)
 -------------------------------
 
-Windows
--------
+Windows x64
+-----------
 
 To use the FFmpeg video backend instead of the default Microsoft Media Foundation decoder, install the OpenCV FFmpeg backend DLL that matches the OpenCV version and architecture used by the sample app:
 
@@ -138,6 +147,12 @@ To use the FFmpeg video backend instead of the default Microsoft Media Foundatio
 4. Copy the matching FFmpeg backend DLL into the same folder as `ActiveSpeakerDetectionApp.exe`.
 
 The app will default to the FFmpeg backend if it is available.
+
+Windows ARM64
+-------------
+
+There are no prebuilt OpenCV binaries with FFmpeg support for Windows on ARM, so OpenCV FFMPEG plugin has to be built from source on an ARM64 machine. 
+[`external/README.md`](../../external/README.md) walks through the build step by step -- clone OpenCV, unpack the `winarm64` FFmpeg, configure with the native ARM64 toolchain, build, and deploy. `external/build-opencv-arm64.ps1` automates all of it.
 
 Linux
 -----

@@ -35,16 +35,22 @@
 #include "meshRenderer.h"
 #include "directoryIterator.h"
 #include "openGLMeshRenderer.h" // Eventually this will be discoverable
+#include "unicodeUtf8Utils.h"
 #include <string.h>
 #include <string>
 #include <vector>
 
 
-#ifdef _WIN32
-  #define nvLoadLibrary(library) LoadLibrary(TEXT(library))
-#else // UNIX
-  #define nvLoadLibrary(library) dlopen(library, RTLD_LAZY)
-#endif // _WIN32 || UNIX
+// `library` is a UTF-8 path, as returned by DirectoryIterator. On Windows it is converted to UTF-16 and loaded
+// with LoadLibraryW, so that a renderer whose name or directory has any character is found.
+inline HINSTANCE nvLoadLibrary(const char *library) {
+  #ifdef _WIN32
+    const std::wstring wide = Utf8ToWide(library);
+    return wide.empty() ? nullptr : LoadLibraryW(wide.c_str());
+  #else // UNIX
+    return dlopen(library, RTLD_LAZY);
+  #endif // _WIN32 || UNIX
+}
 
 
 inline void* nvGetProcAddress(HINSTANCE handle, const char *proc) {

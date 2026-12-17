@@ -1,5 +1,5 @@
 @ECHO OFF
-SETLOCAL EnableDelayedExpansion
+SETLOCAL DisableDelayedExpansion
 SET "PATH=@OPENCV_PATH_STR@;@NVAR_DYNAMIC_LIBRARY_DIRS@;%PATH%"
 
 REM Default output file. If the user overrides --out_file / --out / --out_json
@@ -7,44 +7,76 @@ REM on the command line, capture the last-wins value so we can verify the
 REM correct paths after the app exits.
 SET "OUT_FILE=./bodypose3d_out.mp4"
 SET "OUT_JSON="
+SET "SHOW_HELP="
 
 :parse_args
-IF "%~1"=="" GOTO end_parse
+IF NOT "%~1"=="" GOTO read_arg
+IF "%1"=="" GOTO end_parse
+:read_arg
 SET "arg=%~1"
-IF /I "!arg:~0,11!"=="--out_file=" SET "OUT_FILE=!arg:~11!"
-IF /I "!arg:~0,6!"=="--out="       SET "OUT_FILE=!arg:~6!"
-IF /I "!arg:~0,11!"=="--out_json=" SET "OUT_JSON=!arg:~11!"
+REM cmd.exe splits name=value unless the whole argument is quoted.
+IF /I "%arg%"=="--out_file" GOTO read_video
+IF /I "%arg%"=="--out" GOTO read_video
+IF /I "%arg%"=="--out_json" GOTO read_json
+IF /I "%arg%"=="--help" GOTO read_help
+IF /I "%arg:~0,11%"=="--out_file=" SET "OUT_FILE=%arg:~11%"
+IF /I "%arg:~0,6%"=="--out=" SET "OUT_FILE=%arg:~6%"
+IF /I "%arg:~0,11%"=="--out_json=" SET "OUT_JSON=%arg:~11%"
+IF /I "%arg:~0,7%"=="--help=" SET "SHOW_HELP=%arg:~7%"
+REM Skip values belonging to other options, without consuming bare switches.
+IF NOT "%arg:~0,2%"=="--" GOTO next_arg
+FOR /F "tokens=1 delims==" %%K IN ("%arg%") DO IF NOT "%arg%"=="%%K" GOTO next_arg
+FOR %%B IN (--verbose --glb_freeze_bind_shape --use_pinned_memory) DO IF "%arg%"=="%%B" GOTO next_arg
+SHIFT
+:next_arg
 SHIFT
 GOTO parse_args
-:end_parse
+:read_video
+SHIFT
+SET "OUT_FILE=%~1"
+GOTO next_arg
+:read_json
+SHIFT
+SET "OUT_JSON=%~1"
+GOTO next_arg
+:read_help
+SET "SHOW_HELP=true"
+FOR %%B IN (true false yes no on off 1 0) DO IF /I "%~2"=="%%B" SET "SHOW_HELP=%%B"
+GOTO next_arg
 
+:end_parse
+IF NOT DEFINED OUT_FILE SET "OUT_FILE=bodyPose3DOutput.mp4"
+
+REM SHIFT preserves the original arguments forwarded below.
 REM 2D + 3D keypoints driven by pre-tracked bboxes from file.
-BodyPose3DApp.exe --model_path="@NVAR_MODEL_DIR@" --in_file=3DBPSampleTrackedBBoxes.mp4 --input_tracking_bboxes=3DBPSampleTrackedBBoxes.txt --out_file="!OUT_FILE!" %*
+BodyPose3DApp.exe --model_path="@NVAR_MODEL_DIR@" --in_file=3DBPSampleTrackedBBoxes.mp4 --input_tracking_bboxes=3DBPSampleTrackedBBoxes.txt --out_file="%OUT_FILE%" %*
 IF %ERRORLEVEL% NEQ 0 (
   ECHO Error: BodyPose3DApp failed with exit code %ERRORLEVEL%
   EXIT /b %ERRORLEVEL%
 )
+FOR %%B IN (true yes on 1) DO IF /I "%SHOW_HELP%"=="%%B" EXIT /b 0
 
-CALL :CheckOutput "!OUT_FILE!"
+SET "OUTPUT_TO_CHECK=%OUT_FILE%"
+CALL :CheckOutput
 IF ERRORLEVEL 1 EXIT /b 1
-IF DEFINED OUT_JSON (
-  CALL :CheckOutput "!OUT_JSON!"
-  IF ERRORLEVEL 1 EXIT /b 1
-)
-
+IF NOT DEFINED OUT_JSON GOTO success
+SET "OUTPUT_TO_CHECK=%OUT_JSON%"
+CALL :CheckOutput
+IF ERRORLEVEL 1 EXIT /b 1
+:success
 ECHO Success: all expected output files were generated.
 EXIT /b 0
 
 :CheckOutput
-IF NOT EXIST "%~1" (
-  ECHO Error: expected output file "%~1" was not created.
+IF NOT EXIST "%OUTPUT_TO_CHECK%" (
+  ECHO Error: expected output file "%OUTPUT_TO_CHECK%" was not created.
   EXIT /b 1
 )
-FOR %%F IN ("%~1") DO (
+FOR %%F IN ("%OUTPUT_TO_CHECK%") DO (
   IF %%~zF EQU 0 (
-    ECHO Error: expected output file "%~1" was created but is empty.
+    ECHO Error: expected output file "%OUTPUT_TO_CHECK%" was created but is empty.
     EXIT /b 1
   )
-  ECHO Output file "%~1" successfully created ^(%%~zF bytes^).
+  ECHO Output file "%OUTPUT_TO_CHECK%" successfully created ^(%%~zF bytes^).
 )
 EXIT /b 0

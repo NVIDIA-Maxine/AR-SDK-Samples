@@ -48,6 +48,7 @@ In order to access and compile the sample applications, the following prerequisi
 
 - Microsoft Visual Studio 2022 (MSVC17.0) or later: https://visualstudio.microsoft.com/downloads/
   - Ensure the **Desktop development with C++** workload is selected and installed
+  - On Windows on Arm (ARM64), use Visual Studio 2022 version 17.4 or later, the first version that builds natively on ARM64
 
 ### NVIDIA AR SDK
 
@@ -82,6 +83,66 @@ Initialize Git LFS and download the sample assets:
   - `git lfs install`
   - `git lfs pull`
 
+### Using AI coding agents
+
+This repository includes [Agent Skills](https://agentskills.io) in `skills/` that help AI coding agents
+install the AR SDK, run the sample applications, add AR SDK features to your own applications, and troubleshoot
+errors. The skills support the same platforms as the SDK; see [Requirements](#requirements).
+
+| Skill                                                                | Use it when you want to                                           |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| [`ai4m-ar-sdk-setup`](skills/ai4m-ar-sdk-setup/SKILL.md)               | Install the AR SDK and its features, and build the samples        |
+| [`ai4m-ar-sdk-run`](skills/ai4m-ar-sdk-run/SKILL.md)                   | Run a sample application on your own video, image, or webcam      |
+| [`ai4m-ar-sdk-dev`](skills/ai4m-ar-sdk-dev/SKILL.md)                   | Add AR SDK features to your own C or C++ application              |
+| [`ai4m-ar-sdk-troubleshoot`](skills/ai4m-ar-sdk-troubleshoot/SKILL.md) | Diagnose build errors, crashes, wrong output, or slow performance |
+
+If you haven't installed the AR SDK yet, start with `ai4m-ar-sdk-setup`, which walks you through installing the SDK and
+the features each sample requires.
+
+#### Install the skills
+
+The agent skills are in the `skills/` folder. From the repository root, copy them
+into the folder used by your agent:
+
+**Codex** and other agents that read `.agents/skills/`:
+
+Windows (Command Prompt):
+
+```bat
+xcopy skills\* .agents\skills\ /E /I /Y
+```
+
+Linux:
+
+```sh
+mkdir -p .agents/skills
+cp -R skills/. .agents/skills/
+```
+
+**Claude Code**, which reads `.claude/skills/`:
+
+Windows (Command Prompt):
+
+```bat
+xcopy skills\* .claude\skills\ /E /I /Y
+```
+
+Linux:
+
+```sh
+mkdir -p .claude/skills
+cp -R skills/. .claude/skills/
+```
+
+#### Try it out
+
+- "Set up the AR SDK on my Windows 11 machine and build FaceTrackApp."
+- "Draw the facial landmarks on my_video.mp4 and save the result as a new video."
+- "Add face landmark detection to my existing CMake project on Windows."
+- "CMake says FaceTrackApp is skipped because a required feature is missing. How do I fix it?"
+
+Each skill is signed (`skill.oms.sig`) and includes a `skill-card.md` that describes what it does.
+
 Building and running
 --------------------
 
@@ -103,6 +164,19 @@ cmake.exe --build build --config Release
 
 Replace `</path/to/AR_SDK>` with the root path of your AR SDK installation.
 
+### Build applications - Windows on Arm - Command prompt
+
+On a Windows on Arm (ARM64) machine, in a Developer Command Prompt for your installed Visual Studio version:
+
+```
+cd AR-SDK-Samples
+cmake.exe -S . -B build -DARSDK_ROOT=</path/to/AR_SDK>
+cmake.exe --build build --config Release
+```
+
+CMake selects the newest installed Visual Studio and targets ARM64 natively. To pin a specific version, add
+`-G "Visual Studio 17 2022"` or `-G "Visual Studio 18 2026"`.
+
 ### Run applications - Windows - Command prompt
 
 To run the sample applications, use the provided wrapper scripts `run_<app name>_<mode>.bat`, which set required
@@ -113,6 +187,14 @@ For example, to run FaceTrackApp with webcam input, built in Release configurati
 ```
 cd build\apps\FaceTrackApp\Release
 run_facetrackapp_webcam.bat
+```
+
+**Non-ASCII file names:** For non-ASCII file paths, switch the console to UTF-8 (code page 65001) before running
+the launcher:
+
+```
+chcp 65001
+run_<name>.bat
 ```
 
 ### Build applications - Windows - GUI
@@ -203,7 +285,10 @@ On **Windows on Arm (WoA, e.g. RTX Spark)**, the following sample apps support m
 - `FaceTrackApp` (Face Box Detection, Landmark Detection)
 - `ExpressionApp` (Face Expressions)
 - `GazeRedirectionApp` (Gaze Redirection / Eye Contact)
-- `legacy/BodyTrackApp` (Body Detection / Body Pose — legacy path on WoA)
+- `LipSyncApp` (Lip Sync)
+- `ActiveSpeakerDetectionApp` (Active Speaker Detection)
+- `BodyPose3DApp` (3D Body Pose Estimation)
+- `legacy/BodyTrackApp` (Body Detection / Body Pose, legacy)
 
 ### Model cache (WoA only)
 
@@ -219,7 +304,7 @@ See each app's README for the exact flag list.
 Where exposed by a sample app:
 
 - `--use_cuda_graph` — enables CUDA graphs to reduce per-frame kernel launch overhead (`GazeRedirectionApp`)
-- `--use_pinned_memory` — allocates input/output images as `NVCV_CPU_PINNED`. On WoA (iGPU systems) the CPU and GPU share memory, so pinned buffers avoid unnecessary host↔device copies (`FaceTrackApp`, `ExpressionApp`, `GazeRedirectionApp`)
+- `--use_pinned_memory` — allocates input/output images as `NVCV_CPU_PINNED`. On WoA (iGPU systems) the CPU and GPU share memory, so pinned buffers avoid unnecessary host↔device copies (`FaceTrackApp`, `ExpressionApp`, `GazeRedirectionApp`, `LipSyncApp`, `ActiveSpeakerDetectionApp`, `BodyPose3DApp`, `BodyTrackApp`)
 
 Prefer these options for steady-state performance when running the corresponding samples on WoA.
 
@@ -282,5 +367,6 @@ License
 -------
 
 - **Software license** - Refer to [LICENSE](LICENSE)
+- **Agent skills license** - Files under `skills/`: Refer to [skills/LICENSE](skills/LICENSE)
 - **Third party licenses** - Refer to [external/ThirdPartyLicenses.txt](external/ThirdPartyLicenses.txt)
 - **Sample data** - Refer to [resources/NVIDIA Sample Data License (2025.10.22).pdf](resources/NVIDIA%20Sample%20Data%20License%20(2025.10.22).pdf)

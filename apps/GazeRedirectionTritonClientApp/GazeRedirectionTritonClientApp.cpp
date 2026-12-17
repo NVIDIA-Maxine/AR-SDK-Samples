@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <cmath>
 #include <memory>
 #include <string>
 
@@ -46,6 +47,8 @@
       goto bail;                    \
     }                               \
   } while (0)
+
+static constexpr int kHelpRequested = -1;
 
 bool FLAG_verbose = false;
 bool FLAG_useTritonGRPC = false;
@@ -110,7 +113,14 @@ static bool GetFlagArgVal(const char* flag, const char* arg, bool* val) {
 static bool GetFlagArgVal(const char* flag, const char* arg, float* val) {
   const char* valStr;
   bool success = GetFlagArgVal(flag, arg, &valStr);
-  if (success) *val = strtof(valStr, NULL);
+  if (success) {
+    if (valStr == NULL) {
+      printf("Error: --%s requires a value\n", flag);
+      *val = NAN;
+    } else {
+      *val = strtof(valStr, NULL);
+    }
+  }
   return success;
 }
 
@@ -190,6 +200,13 @@ static void Usage() {
       "starts transitioning away from camera and towards estimated gaze (default 30.0) \n");
 }
 
+static int CheckThresholdOrder(const char* name, float low, float high) {
+  if (std::isnan(low) || std::isnan(high)) return 1;  // missing value, already reported
+  if (low < high) return 0;
+  printf("Error: --%s_threshold_low (%.1f) must be less than --%s_threshold_high (%.1f)\n", name, low, name, high);
+  return 1;
+}
+
 static int ParseMyArgs(int argc, char** argv) {
   int errs = 0;
   for (--argc, ++argv; argc--; ++argv) {
@@ -218,11 +235,12 @@ static int ParseMyArgs(int argc, char** argv) {
             GetFlagArgVal("head_yaw_threshold_low", arg, &FLAG_headYawThresholdLow) ||        //
             GetFlagArgVal("gaze_pitch_threshold_high", arg, &FLAG_gazePitchThresholdHigh) ||  //
             GetFlagArgVal("gaze_yaw_threshold_high", arg, &FLAG_gazeYawThresholdHigh) ||      //
-            GetFlagArgVal("head_pitch_threshold_high", arg, &FLAG_headPitchThresholdHigh)) {
+            GetFlagArgVal("head_pitch_threshold_high", arg, &FLAG_headPitchThresholdHigh) ||  //
+            GetFlagArgVal("head_yaw_threshold_high", arg, &FLAG_headYawThresholdHigh)) {
           continue;
         } else if (GetFlagArgVal("help", arg, &help)) {  // --help
           Usage();
-          errs = 1;
+          return kHelpRequested;
         } else if (GetFlagArgValAndSplit("src_images", arg, FLAG_srcImages)) {
           continue;
         }
@@ -240,6 +258,10 @@ static int ParseMyArgs(int argc, char** argv) {
       FLAG_inSrcVideoFiles.push_back(arg);
     }
   }
+  errs += CheckThresholdOrder("gaze_pitch", FLAG_gazePitchThresholdLow, FLAG_gazePitchThresholdHigh);
+  errs += CheckThresholdOrder("gaze_yaw", FLAG_gazeYawThresholdLow, FLAG_gazeYawThresholdHigh);
+  errs += CheckThresholdOrder("head_pitch", FLAG_headPitchThresholdLow, FLAG_headPitchThresholdHigh);
+  errs += CheckThresholdOrder("head_yaw", FLAG_headYawThresholdLow, FLAG_headYawThresholdHigh);
   return errs;
 }
 
@@ -492,6 +514,7 @@ int main(int argc, char** argv) {
   NvCV_Status nv_errs;
 
   num_errs = ParseMyArgs(argc, argv);
+  if (num_errs == kHelpRequested) return 0;
   if (num_errs) return num_errs;
 
   nv_errs = NvAR_ConfigureLogger(FLAG_logLevel, FLAG_log.c_str(), nullptr, nullptr);

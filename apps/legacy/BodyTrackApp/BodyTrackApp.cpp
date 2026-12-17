@@ -32,6 +32,9 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "bodyEngine.h"
 #include "nvAR.h"
@@ -39,6 +42,7 @@
 #include "nvAR_defs.h"
 #include "opencv2/opencv.hpp"
 #include "renderingUtils.h"
+#include "unicodeUtf8Utils.h"
 
 #if CV_MAJOR_VERSION >= 4
 #define CV_CAP_PROP_FRAME_WIDTH cv::CAP_PROP_FRAME_WIDTH
@@ -84,6 +88,7 @@ bool FLAG_verbose = false;
 bool FLAG_temporal = true;
 bool FLAG_captureOutputs = false;
 bool FLAG_offlineMode = false;
+bool FLAG_usePinnedMemory = false;
 
 #if NV_UPPER_BODY_POSE_ESTIMATION
 bool FLAG_fullBodyPoseEstimation = true;
@@ -154,6 +159,7 @@ static void Usage() {
       "Measured in frames\n"
       " --probation_age                   Length of probationary period. Measured in frames\n"
       " --max_targets_tracked             Maximum number of targets to be tracked \n"
+      " --use_pinned_memory[=(true|false)] use NVCV_CPU_PINNED memory for input images.\n"
       " --cache_dir=<path>                Model cache directory (default: model_path/cache) [WoA only, e.g. RTX Spark]\n"
       " --cache_mode=(0|1|2)              Model cache mode: 0=Auto, 1=Disabled, 2=ForceRegenerate (default 0) [WoA only, e.g. RTX Spark]\n"
       "(Default).\n"
@@ -272,12 +278,13 @@ static int ParseMyArgs(int argc, char** argv) {
                 GetFlagArgVal("confidence_threshold", arg, &FLAG_confidenceThreshold) ||         //
                 GetFlagArgVal("postprocess_joint_angle", arg, &FLAG_postprocessJointAngle) ||    //
 #endif                       // NV_UPPER_BODY_POSE_ESTIMATION
-                GetFlagArgVal("enable_people_tracking", arg, &FLAG_enablePeopleTracking) ||  //
-                GetFlagArgVal("shadow_tracking_age", arg, &FLAG_shadowTrackingAge) ||        //
-                GetFlagArgVal("probation_age", arg, &FLAG_probationAge) ||                   //
-                GetFlagArgVal("max_targets_tracked", arg, &FLAG_maxTargetsTracked) ||        //
-                GetFlagArgVal("temporal", arg, &FLAG_temporal) ||                            //
-                GetFlagArgVal("cache_dir", arg, &FLAG_cacheDir) ||                           //
+                GetFlagArgVal("enable_people_tracking", arg, &FLAG_enablePeopleTracking) ||      //
+                GetFlagArgVal("shadow_tracking_age", arg, &FLAG_shadowTrackingAge) ||            //
+                GetFlagArgVal("probation_age", arg, &FLAG_probationAge) ||                       //
+                GetFlagArgVal("max_targets_tracked", arg, &FLAG_maxTargetsTracked) ||            //
+                GetFlagArgVal("temporal", arg, &FLAG_temporal) ||                                //
+                GetFlagArgVal("use_pinned_memory", arg, &FLAG_usePinnedMemory) ||                //
+                GetFlagArgVal("cache_dir", arg, &FLAG_cacheDir) ||                               //
                 GetFlagArgVal("cache_mode", arg, &FLAG_cacheMode))) {
       continue;
     } else if (GetFlagArgVal("help", arg, &help)) {
@@ -382,7 +389,7 @@ class DoApp {
   DoApp();
   ~DoApp();
 
-  void stop();
+  Err stop();
   Err initBodyEngine(const char* modelPath = nullptr);
   Err initCamera(const char* camRes = nullptr);
   Err initOfflineMode(const char* inputFilename = nullptr, const char* outputFilename = nullptr);
@@ -414,10 +421,15 @@ class DoApp {
   void getFPS();
   static const char* errorStringFromCode(Err code);
 
+  // Must be declared before `cap` so that it is destroyed after the video is closed.
+  TempFileRemover inputLink;
   cv::VideoCapture cap{};
   cv::Mat frame;
   int inputWidth, inputHeight;
   cv::VideoWriter bodyDetectOutputVideo{}, keyPointsOutputVideo{};
+  // (name written, requested name) of output videos written under an ASCII temporary name; renamed in stop().
+  std::vector<std::pair<std::string, std::string>> pendingRenames;
+  bool openOutputVideo(cv::VideoWriter* writer, const std::string& file, int codec, double fps, const cv::Size& size);
   int frameIndex;
   static const char windowTitle[];
   double frameTime;
@@ -447,12 +459,14 @@ void DoApp::processKey(int key) {
       else
         body_ar_engine.createFeatures(FLAG_modelPath.c_str(), 1);
       body_ar_engine.initFeatureIOParams();
+      if (FLAG_usePinnedMemory) CVWrapperForNvCVImage(&body_ar_engine.inputImageBuffer, &frame);
       break;
     case '1':
       body_ar_engine.destroyFeatures();
       body_ar_engine.setAppMode(BodyEngine::mode::bodyDetection);
       body_ar_engine.createFeatures(FLAG_modelPath.c_str(), 1);
       body_ar_engine.initFeatureIOParams();
+      if (FLAG_usePinnedMemory) CVWrapperForNvCVImage(&body_ar_engine.inputImageBuffer, &frame);
       break;
     case 'C':
     case 'c':
@@ -497,7 +511,7 @@ DoApp::Err DoApp::initBodyEngine(const char* modelPath) {
   return doAppErr(nvErr);
 }
 
-void DoApp::stop() {
+DoApp::Err DoApp::stop() {
   body_ar_engine.destroyFeatures();
 
   if (FLAG_offlineMode) {
@@ -505,9 +519,21 @@ void DoApp::stop() {
     keyPointsOutputVideo.release();
   }
   cap.release();
+  // The videos are closed now, so those written under a temporary name can get their requested name.
+  Err renameErr = Err::errNone;
+  for (const auto& names : pendingRenames) {
+    if (!AnsiRenameToUtf8(names.first.c_str(), names.second.c_str())) {
+      // Keep the written video under its temporary name rather than delete the only copy.
+      printf("ERROR: Unable to rename \"%s\" to \"%s\"; the output is left in \"%s\"\n", names.first.c_str(),
+             names.second.c_str(), names.first.c_str());
+      renameErr = Err::errGeneral;
+    }
+  }
+  pendingRenames.clear();
 #ifdef VISUALIZE
   cv::destroyAllWindows();
 #endif  // VISUALIZE
+  return renameErr;
 }
 
 void DoApp::DrawBBoxes(const cv::Mat& src, NvAR_Rect* output_bbox) {
@@ -1043,6 +1069,18 @@ void DoApp::DrawKeyPointsAndEdges(const cv::Mat& src, NvAR_Point2f* keypoints, f
 
 DoApp::Err DoApp::acquireFrame() {
   Err err = errNone;
+  auto restore_pinned_frame = [this]() {
+    if (!FLAG_usePinnedMemory || frame.empty() || frame.data == body_ar_engine.inputImageBuffer.pixels) return errNone;
+    if (frame.cols != body_ar_engine.inputImageBuffer.width || frame.rows != body_ar_engine.inputImageBuffer.height ||
+        frame.type() != CV_8UC3) {
+      return errImageSize;
+    }
+
+    cv::Mat captured_frame = frame;
+    CVWrapperForNvCVImage(&body_ar_engine.inputImageBuffer, &frame);
+    captured_frame.copyTo(frame);
+    return errNone;
+  };
 
   // If the machine goes to sleep with the app running and then wakes up, the camera object is not destroyed but the
   // frames we try to read are empty. So we try to re-initialize the camera with the same resolution settings. If the
@@ -1055,11 +1093,12 @@ DoApp::Err DoApp::acquireFrame() {
     // try Init one more time if reading frames from camera
     err = initCamera(FLAG_camRes.c_str());
     if (err != errNone) return err;
+    if (FLAG_usePinnedMemory) CVWrapperForNvCVImage(&body_ar_engine.inputImageBuffer, &frame);
     cap >> frame;
     if (frame.empty()) return errVideo;
   }
 
-  return err;
+  return restore_pinned_frame();
 }
 
 DoApp::Err DoApp::acquireBodyBox() {
@@ -1206,8 +1245,23 @@ DoApp::Err DoApp::initCamera(const char* camRes) {
   return errNone;
 }
 
+// Open an output video given its UTF-8 name. OpenCV takes ANSI names on Windows, so a name that cannot be expressed
+// in the system code page is written under an ASCII temporary name and renamed in stop(), once the video is closed.
+bool DoApp::openOutputVideo(cv::VideoWriter* writer, const std::string& file, int codec, double fps,
+                            const cv::Size& size) {
+  // OpenCV takes ANSI names on Windows: a name that cannot be expressed in the system code page is written under an
+  // ASCII temporary name, and renamed in stop() once the video is closed.
+  bool needsRename = false;
+  const std::string native = Utf8ToAnsiWritePath(file.c_str(), &needsRename);
+  if (native.empty() || !writer->open(native, codec, fps, size)) return false;
+  if (needsRename) pendingRenames.emplace_back(native, file);
+  return true;
+}
+
 DoApp::Err DoApp::initOfflineMode(const char* inputFilename, const char* outputFilename) {
-  if (cap.open(inputFilename)) {
+  // OpenCV takes ANSI names on Windows: convert the UTF-8 name, if needed through a temporary ASCII-named link/copy.
+  const std::string nativeInput = Utf8ToAnsiPath(inputFilename, &inputLink.name);
+  if (!nativeInput.empty() && cap.open(nativeInput)) {
     inputWidth = (int)cap.get(CV_CAP_PROP_FRAME_WIDTH);
     inputHeight = (int)cap.get(CV_CAP_PROP_FRAME_HEIGHT);
     body_ar_engine.setInputImageWidth(inputWidth);
@@ -1228,15 +1282,19 @@ DoApp::Err DoApp::initOfflineMode(const char* inputFilename, const char* outputF
   bdOutputVideoName = outputFilePrefix + "_bbox.mp4";
   jdOutputVideoName = outputFilePrefix + "_pose.mp4";
 
-  if (!bodyDetectOutputVideo.open(bdOutputVideoName, StringToFourcc(FLAG_captureCodec), cap.get(CV_CAP_PROP_FPS),
-                                  cv::Size(inputWidth, inputHeight))) {
+  if (!openOutputVideo(&bodyDetectOutputVideo, bdOutputVideoName, StringToFourcc(FLAG_captureCodec),
+                       cap.get(CV_CAP_PROP_FPS), cv::Size(inputWidth, inputHeight))) {
     printf("ERROR: Unable to open the output video file \"%s\" \n", bdOutputVideoName.c_str());
     return Err::errGeneral;
   }
-  if (!keyPointsOutputVideo.open(jdOutputVideoName, StringToFourcc(FLAG_captureCodec), cap.get(CV_CAP_PROP_FPS),
-                                 cv::Size(inputWidth, inputHeight))) {
-    printf("ERROR: Unable to open the output video file \"%s\" \n", bdOutputVideoName.c_str());
-    return Err::errGeneral;
+  if (body_ar_engine.appMode == BodyEngine::mode::bodyDetection) {
+    printf("When app_mode=0, no pose video file is created\n");
+  } else {
+    if (!openOutputVideo(&keyPointsOutputVideo, jdOutputVideoName, StringToFourcc(FLAG_captureCodec),
+                         cap.get(CV_CAP_PROP_FPS), cv::Size(inputWidth, inputHeight))) {
+      printf("ERROR: Unable to open the output video file \"%s\" \n", jdOutputVideoName.c_str());
+      return Err::errGeneral;
+    }
   }
 
   return Err::errNone;
@@ -1313,6 +1371,11 @@ DoApp::Err DoApp::run() {
   if (err != BodyEngine::Err::errNone) {
     return doAppErr(err);
   }
+
+  if (FLAG_usePinnedMemory) {
+    CVWrapperForNvCVImage(&body_ar_engine.inputImageBuffer, &frame);
+  }
+
   while (1) {
     // printf(">> frame %d \n", framenum++);
     doErr = acquireFrame();
@@ -1396,7 +1459,7 @@ const char* DoApp::errorStringFromCode(DoApp::Err code) {
  * main
  ********************************************************************************/
 
-int main(int argc, char** argv) {
+static int SamplesMain(int argc, char** argv) {
   // Parse the arguments
   int nErrs = ParseMyArgs(argc, argv);
   if (0 != nErrs) {
@@ -1421,6 +1484,7 @@ int main(int argc, char** argv) {
   }
 
   app.body_ar_engine.setAppMode(BodyEngine::mode(FLAG_appMode));
+  app.body_ar_engine.setUsePinnedMemory(FLAG_usePinnedMemory);
   app.body_ar_engine.cacheDir = FLAG_cacheDir;
   app.body_ar_engine.cacheMode = FLAG_cacheMode;
 
@@ -1474,7 +1538,26 @@ int main(int argc, char** argv) {
   BAIL_IF_ERR(doErr);
 
 bail:
+  {
+    const DoApp::Err stopErr = app.stop();  // Closes the videos and gives temporarily-named outputs their names
+    if (!doErr) doErr = stopErr;
+  }
   if (doErr) printf("ERROR: %s\n", app.errorStringFromCode(doErr));
-  app.stop();
   return (int)doErr;
 }
+
+#ifdef _WIN32
+// On Windows, main() receives the arguments in the ANSI code page. Take them as UTF-16 and pass them on as UTF-8, so
+// that file names and the model path may contain any character.
+int wmain(int argc, wchar_t* wargv[]) {
+  std::vector<std::string> u8args(argc);
+  std::vector<char*> u8argv(argc);
+  for (int i = 0; i < argc; ++i) {
+    u8args[i] = WideToUtf8(wargv[i]);
+    u8argv[i] = &u8args[i][0];
+  }
+  return SamplesMain(argc, u8argv.data());
+}
+#else
+int main(int argc, char** argv) { return SamplesMain(argc, argv); }
+#endif

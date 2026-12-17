@@ -30,12 +30,15 @@
 ////////////////////////////////////////////////////////////////////////////////
 #include <Windows.h>
 #include <string>
+#include "unicodeUtf8Utils.h"
 
+// Paths and file names are UTF-8 at this interface; the wide (W) Windows API is used so that they may contain any character.
 struct DirectoryIterator::Impl {
   HANDLE            h;
   unsigned          which;
   bool              first;
-  WIN32_FIND_DATAA  data;
+  WIN32_FIND_DATAW  data;
+  std::string       name;   // data.cFileName, in UTF-8
 };
 
 DirectoryIterator::DirectoryIterator() {
@@ -55,12 +58,17 @@ DirectoryIterator::~DirectoryIterator() {
 }
 
 int DirectoryIterator::init(const char *path, unsigned iterateWhat) {
-  DWORD attributes = GetFileAttributesA(path);
+  std::wstring widePath = Utf8ToWide(path);
+  if (widePath.empty()) return -1;  // Empty, or not valid UTF-8
+  DWORD attributes = GetFileAttributesW(widePath.c_str());
   if   (INVALID_FILE_ATTRIBUTES == attributes)  return -1;  // Directory not found
   if (!(FILE_ATTRIBUTE_DIRECTORY & attributes)) return -1;  // Not a directory
-  std::string pathStar = path;
-  pathStar += "\\*";
-  if (nullptr == (m_impl->h = FindFirstFileA(pathStar.c_str(), &m_impl->data))) return -99; /* either dir or file */
+  widePath += L"\\*";
+  m_impl->h = FindFirstFileW(widePath.c_str(), &m_impl->data);
+  if (INVALID_HANDLE_VALUE == m_impl->h) {  // either dir or file
+    m_impl->h = nullptr;
+    return -99;
+  }
   m_impl->which = iterateWhat ? iterateWhat : kTypeAll;
   m_impl->first = true;
   return 0;
@@ -72,12 +80,13 @@ int DirectoryIterator::next(const char **pName, unsigned *type) {
     if (m_impl->first) {
       m_impl->first = false;
     }
-    else if (!FindNextFileA(m_impl->h, &m_impl->data)) {
+    else if (!FindNextFileW(m_impl->h, &m_impl->data)) {
       *pName = nullptr;
       if (type) *type = 0;
       return -99;
     }
-    *pName = m_impl->data.cFileName;
+    m_impl->name = WideToUtf8(m_impl->data.cFileName);
+    *pName = m_impl->name.c_str();
 
     if (0 != (m_impl->data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {  // Found a directory
       if (m_impl->which & kTypeDirectory) {                                 // Are directories OK?

@@ -50,6 +50,8 @@ set(APP_SRCS
   bodyEngine.h
   ${ARSDKSampleApps_utils_DIR}/renderingUtils.cpp
   ${ARSDKSampleApps_utils_DIR}/renderingUtils.h
+  ${ARSDKSampleApps_utils_DIR}/unicodeUtf8Utils.cpp
+  ${ARSDKSampleApps_utils_DIR}/unicodeUtf8Utils.h
 )
 
 add_executable(BodyTrackApp README.md ${APP_SRCS})

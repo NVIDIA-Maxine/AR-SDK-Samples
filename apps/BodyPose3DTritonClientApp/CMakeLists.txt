@@ -23,7 +23,7 @@
 # BodyPose3DTritonClientApp #
 #############################
 
-set(REQUIRED_FEATURES nvAR3DBodyPoseEstimation:1.2.0.0)
+set(REQUIRED_FEATURES nvAR3DBodyPoseEstimation:1.2.1.0)
 foreach(REQUIRED_FEATURE_AND_VERSION IN LISTS REQUIRED_FEATURES)
   verify_app_feature_dependency(${REQUIRED_FEATURE_AND_VERSION} RESULT)
   if(NOT RESULT)
@@ -38,6 +38,10 @@ set(RUN_FILES
 
 set(BODYPOSE3DTRITONCLIENTAPP_SRCS
   BodyPose3DTritonClientApp.cpp
+  ../../utils/bodyPoseGlbExporter.cpp
+  ../../utils/bodyPoseGlbExporter.h
+  ../../utils/bodyPoseGlbMeshAsset.cpp
+  ../../utils/bodyPoseGlbMeshAsset.h
 )
 add_executable(BodyPose3DTritonClientApp README.md ${BODYPOSE3DTRITONCLIENTAPP_SRCS})
 
@@ -52,6 +56,7 @@ endif()
 target_link_libraries(BodyPose3DTritonClientApp PRIVATE
   ${OPENCV}
   ${CMAKE_DL_LIBS}
+  GLM
   nvARPose
   NVCVImage
 )
@@ -70,7 +75,7 @@ get_target_property(NVAR_MODEL_DIR nvARPose MODEL_DIR)
 
 # Configure run-files
 foreach(RUN_FILE IN LISTS RUN_FILES)
-  # Note: Separate configure_file from the file copy for older CMake version to support the file permissions
+  # Note: Separate configure_file from file copy for older CMake version to support file permissions
   configure_file(${RUN_FILE}.in ${CMAKE_CURRENT_BINARY_DIR}/tmp/${RUN_FILE} @ONLY)
   file(COPY ${CMAKE_CURRENT_BINARY_DIR}/tmp/${RUN_FILE} DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/run_files FILE_PERMISSIONS OWNER_EXECUTE OWNER_READ OWNER_WRITE)
   file(REMOVE_RECURSE ${CMAKE_CURRENT_BINARY_DIR}/tmp/)

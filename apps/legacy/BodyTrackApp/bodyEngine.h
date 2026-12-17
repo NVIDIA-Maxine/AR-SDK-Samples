@@ -162,6 +162,7 @@ class BodyEngine {
 #endif
   BodyEngine::Err setFocalLength(float);
   void useCudaGraph(bool); // Using cuda graph improves model latency
+  void setUsePinnedMemory(bool enable);
   void enablePeopleTracking(bool _bEnablePeopleTracking, unsigned int _shadowTrackingAge = 90, unsigned int _probationAge = 10, unsigned int _maxTargetsTracked = 30);
   int getNumKeyPoints() { return numKeyPoints; }
   std::vector<NvAR_Point3f> getReferencePose() { return referencePose; }
@@ -194,6 +195,7 @@ class BodyEngine {
   unsigned int cacheMode = 0;
   float bFocalLength;
   bool bUseCudaGraph;
+  bool use_pinned_memory = false;
 #if NV_UPPER_BODY_POSE_ESTIMATION
   bool bFullBodyOnly;
   float bConfidenceThreshold;

@@ -27,10 +27,34 @@
 #include <cstdint>
 #include <fstream>
 #include <limits>
+#include <string>
 #include <utility>
 
 #include "nlohmann/json.hpp"
 #include "nvARLipSync.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+// The UTF-8 file name as std::ifstream takes it: UTF-16 on Windows, so any character works, not just those of the
+// ANSI code page. Empty if the name is not valid UTF-8, in which case the file cannot be opened.
+static std::wstring FilePath(const std::string& utf8) {
+  if (utf8.empty()) return std::wstring();
+  const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.c_str(), -1, nullptr, 0);
+  if (n <= 1) return std::wstring();
+  std::wstring wide(static_cast<size_t>(n - 1), L'\0');
+  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.c_str(), -1, &wide[0], n);
+  return wide;
+}
+#else
+static const std::string& FilePath(const std::string& utf8) { return utf8; }
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Macros                                                                                                             //
@@ -55,7 +79,7 @@ NvCV_Status ReadActiveSpeakerDetectionAsLipSyncRegions(const std::string& jsonl_
   if (error_message != nullptr) error_message->clear();
 
   std::vector<std::vector<NvAR_LipSyncRegion>> frames_regions;
-  std::ifstream file(jsonl_file_path);
+  std::ifstream file(FilePath(jsonl_file_path).c_str());
   BAIL_IF_FALSE(file.is_open(), err, NVCV_ERR_FILE);
 
   {

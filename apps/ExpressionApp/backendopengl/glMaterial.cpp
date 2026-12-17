@@ -22,6 +22,7 @@
  */
 
 #include "glMaterial.h"
+#include "unicodeUtf8Utils.h"
 #include <stdlib.h>
 #include <string.h>
 #include <fstream>
@@ -217,7 +218,11 @@ NvCV_Status GLMaterialLibrary::read(const char* name) {
   GLMaterial                *mtl  = nullptr;
 
   clear();
+#ifdef _WIN32
+  std::ifstream fd(Utf8ToWide(name).c_str());  // name is UTF-8
+#else
   std::ifstream fd(name);
+#endif
   if (!fd.is_open())
     return NVCV_ERR_READ;
   std::string line;

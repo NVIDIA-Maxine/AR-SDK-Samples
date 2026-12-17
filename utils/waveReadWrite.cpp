@@ -45,6 +45,21 @@
 #include "waveReadWrite.h"
 // #include <misc.hpp>
 
+#ifdef _WIN32
+// The UTF-8 file name as the file APIs below take it: UTF-16 on Windows, so any character works, not just those of
+// the ANSI code page. Empty if the name is not valid UTF-8, in which case the file cannot be opened.
+static std::wstring FilePath(const std::string& utf8) {
+  if (utf8.empty()) return std::wstring();
+  const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.c_str(), -1, nullptr, 0);
+  if (n <= 1) return std::wstring();
+  std::wstring wide(static_cast<size_t>(n - 1), L'\0');
+  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.c_str(), -1, &wide[0], n);
+  return wide;
+}
+#else
+static const std::string& FilePath(const std::string& utf8) { return utf8; }
+#endif
+
 const float* CWaveFileRead::GetFloatPCMData() {
   int8_t* audioDataPtr = reinterpret_cast<int8_t*>(m_WaveData.get());
 
@@ -132,7 +147,7 @@ CWaveFileRead::CWaveFileRead(std::string wavFile)
 #ifdef __linux__
   if (access(m_wavFile.c_str(), R_OK) == 0)
 #else
-  if (PathFileExistsA(m_wavFile.c_str()))
+  if (PathFileExistsW(FilePath(m_wavFile).c_str()))
 #endif
   {
     if (readPCM(m_wavFile.c_str()) == 0) validFile = true;
@@ -144,7 +159,7 @@ inline bool loadFile(std::string const& infilename, std::string* outData) {
   std::string filename = infilename;
 
   errno = 0;
-  std::ifstream stream(filename.c_str(), std::ios::binary | std::ios::in);
+  std::ifstream stream(FilePath(filename).c_str(), std::ios::binary | std::ios::in);
   if (!stream.is_open()) {
     return false;
   }
@@ -270,7 +285,11 @@ CWaveFileWrite::~CWaveFileWrite() {
 bool CWaveFileWrite::initFile() {
   if (!m_fp) {
     errno = 0;
+#ifdef _WIN32
+    m_fp = _wfopen(FilePath(m_wavFile).c_str(), L"wb");
+#else
     m_fp = fopen(m_wavFile.c_str(), "wb");
+#endif
     if (!m_fp) return false;
 
     int64_t offset = sizeof(RiffHeader) + sizeof(RiffChunk) + sizeof(waveFormat_basic) + sizeof(RiffChunk);

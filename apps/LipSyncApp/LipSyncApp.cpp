@@ -37,6 +37,8 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "asdReader.h"
@@ -46,7 +48,18 @@
 #include "nvCVOpenCV.h"
 #include "opencv2/core/utils/filesystem.hpp"
 #include "opencv2/opencv.hpp"
+#include "unicodeUtf8Utils.h"
 #include "waveReadWrite.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #if CV_MAJOR_VERSION >= 4
 #define CV_CAP_PROP_FRAME_WIDTH cv::CAP_PROP_FRAME_WIDTH
@@ -67,22 +80,28 @@ static const char* kExtendOff = "off";
 static const char* kExtendVideoForward = "forward_loop";
 static const char* kExtendVideoReverse = "reverse_loop";
 static const char* kExtendAudioSilence = "silence";
+static constexpr int kHelpRequested = -1;
 
 // clang-format off
 bool          FLAG_debug = false,
               FLAG_verbose = false,
-              FLAG_captureOutputs = true,              // write generated video to file if set to true
+              FLAG_usePinnedMemory = false,
+              FLAG_captureOutputs = true,              // retained for command-line compatibility
               FLAG_enableLookAway = false,
               FLAG_roiSkipFaceDetect = false;
 unsigned      FLAG_headMovementSpeed = 0,              // set to default value for Head Movement Speed (SLOW)
-              FLAG_language = 0;
+              FLAG_language = 0,
+              FLAG_cacheMode = 0;
 unsigned      FLAG_logLevel = NVCV_LOG_ERROR;
 double        FLAG_bypassFactor = 0.0f;
 std::string   FLAG_inVid,
               FLAG_inAudio,
               FLAG_inAsd,
-              FLAG_outFile,
+              FLAG_outVideo,
+              FLAG_outOverlayVideo,
+              FLAG_outOverlayMatte,
               FLAG_modelPath,
+              FLAG_cacheDir,
               FLAG_extendVideo = kExtendOff,
               FLAG_extendAudio = kExtendOff,
               FLAG_captureCodec = "avc1",
@@ -128,15 +147,19 @@ bool CheckResult(NvCV_Status nvErr, unsigned line) {
 static void Usage() {
   // todo: clear the misuse of square and curly braces
   printf(
-      "LipSyncApp [<args> ...]\n"
-      "where <args> are\n"
+      "LipSyncApp <args...>\n"
+      "where <args...> is one or more of\n"
       " --verbose[=(true|false)]              report interesting info\n"
       " --debug[=(true|false)]                report debugging info\n"
       " --log=<file>                          log SDK errors to a file, \"stderr\" or \"\" (default stderr)\n"
       " --log_level=<N>                       the desired log level: {0, 1, 2, 3} = {FATAL, ERROR, WARNING, INFO}, "
       "respectively (default 1)\n"
       " --model_path=<path>                   specify the directory containing the TRT models\n"
-      " --capture_outputs[=(true|false)]      write generated video to file if set to true\n"
+      " --cache_dir=<path>                    model cache directory (default: model_path/cache) [WoA only, e.g. RTX "
+      "Spark]\n"
+      " --cache_mode=(0|1|2)                  model cache mode: 0=Auto, 1=Disabled, 2=ForceRegenerate (default 0) [WoA "
+      "only, e.g. RTX Spark]\n"
+      " --use_pinned_memory                   use NVCV_CPU_PINNED memory for input and output images.\n"
       " --codec=<fourcc>                      FOURCC code for the desired codec (default H264)\n"
       " --in_video=<file>                     specify the input video file\n"
       " --in_audio=<file>                     specify the input audio file.\n"
@@ -148,8 +171,12 @@ static void Usage() {
       "(default is false (perform face detection on ROI))\n"
       " --bypass_factor=<[0.0,..1.0]>         specify the bypass factor, value in between 0.0 and 1.0 for partial "
       "bypass."
-      "0.0 = effect fully enabled, 1.0 = effect fully bypassed (default 0.0)\n "
-      " --out=<file>                          specify the output file, if capture_outputs is set to true\n"
+      "0.0 = effect fully enabled, 1.0 = effect fully bypassed (default 0.0)\n"
+      " --out=<file>                          alias for --out_video\n"
+      " --out_file=<file>                     alias for --out_video\n"
+      " --out_video=<file>                    specify the generated output video file; omit to disable\n"
+      " --out_overlay_video=<file>            specify the OverlayImage output video file; omit to disable\n"
+      " --out_overlay_matte=<file>            specify the OverlayMatte output video file; omit to disable\n"
       " --extend_short_video=<str>            desired behavior when the input video is shorter than the input audio "
       "(default off):\n"
       "                                         off - truncate the output when the input video ends\n"
@@ -164,7 +191,7 @@ static void Usage() {
       " --head_movement_speed=<N>             specify the expected speed of head motion in the input video: 0=SLOW, "
       "1=FAST. Default: 0 (SLOW).\n"
       " --language=<N>                        specify whether to use a language-specific model for processing, or the "
-      "generic multi-language model: 0=Generic, 1=German, 2=French, 3=Spanish (default: 0 (Generic))\n");
+      "generic multi-language model: 0=Generic, 1=German, 2=French, 3=Spanish, 4=Hindi (default: 0 (Generic))\n");
 }
 
 static bool GetFlagArgVal(const char* flag, const char* arg, const char** val) {
@@ -291,7 +318,11 @@ static int ParseMyArgs(int argc, char** argv) {
                 GetFlagArgVal("in_video", arg, &FLAG_inVid) ||                         //
                 GetFlagArgVal("in_audio", arg, &FLAG_inAudio) ||                       //
                 GetFlagArgVal("in_asd", arg, &FLAG_inAsd) ||                           //
-                GetFlagArgVal("out", arg, &FLAG_outFile) ||                            //
+                GetFlagArgVal("out", arg, &FLAG_outVideo) ||                           //
+                GetFlagArgVal("out_file", arg, &FLAG_outVideo) ||                      //
+                GetFlagArgVal("out_video", arg, &FLAG_outVideo) ||                     //
+                GetFlagArgVal("out_overlay_video", arg, &FLAG_outOverlayVideo) ||      //
+                GetFlagArgVal("out_overlay_matte", arg, &FLAG_outOverlayMatte) ||      //
                 GetFlagArgVal("extend_short_video", arg, &FLAG_extendVideo) ||         //
                 GetFlagArgVal("extend_short_audio", arg, &FLAG_extendAudio) ||         //
                 GetFlagArgVal("head_movement_speed", arg, &FLAG_headMovementSpeed) ||  //
@@ -300,13 +331,15 @@ static int ParseMyArgs(int argc, char** argv) {
                 GetFlagArgVal("bypass_factor", arg, &FLAG_bypassFactor) ||             //
                 GetFlagArgVal("roi_skip_fd", arg, &FLAG_roiSkipFaceDetect) ||          //
                 GetFlagArgVal("roi_rect", arg, &FLAG_roiRect) ||                       //
-                GetFlagArgVal("out_file", arg, &FLAG_outFile) ||                       //
                 GetFlagArgVal("capture_outputs", arg, &FLAG_captureOutputs) ||         //
-                GetFlagArgVal("model_path", arg, &FLAG_modelPath))) {
+                GetFlagArgVal("use_pinned_memory", arg, &FLAG_usePinnedMemory) ||      //
+                GetFlagArgVal("model_path", arg, &FLAG_modelPath) ||                   //
+                GetFlagArgVal("cache_dir", arg, &FLAG_cacheDir) ||                     //
+                GetFlagArgVal("cache_mode", arg, &FLAG_cacheMode))) {
       continue;
     } else if (GetFlagArgVal("help", arg, &help)) {
       Usage();
-      return -1;
+      return kHelpRequested;
     } else if (arg[1] != '-') {
       for (++arg; *arg; ++arg) {
         if (*arg == 'v') {
@@ -322,6 +355,13 @@ static int ParseMyArgs(int argc, char** argv) {
       return -2;
     }
   }
+
+  if (!FLAG_captureOutputs) {
+    FLAG_outVideo.clear();
+    FLAG_outOverlayVideo.clear();
+    FLAG_outOverlayMatte.clear();
+  }
+
   return errs;
 }
 
@@ -388,19 +428,25 @@ class App {
   float m_fps;
   NvAR_FeatureHandle m_lipSyncHandle{};
   CUstream m_stream{};
+  // Must be declared before `m_cap` so that it is destroyed after the video is closed.
+  TempFileRemover m_inVidLink;
   cv::VideoCapture m_cap{};
-  NvCVImage* m_srcImgGpu;        // source image
-  NvCVImage m_tmp;               // tmp image
-  NvCVImage m_cDst, m_gDst;      // output image
-  cv::VideoWriter m_genVideo{};  // output video file
+  NvCVImage* m_srcImgGpu;                      // source image
+  NvCVImage m_tmp;                             // tmp image
+  NvCVImage m_cDst, m_gDst;                    // output image
+  NvCVImage m_cOverlayMatte, m_gOverlayMatte;  // output overlay matte
+  NvCVImage m_cOverlayImage, m_gOverlayImage;  // output overlay image
+  cv::VideoWriter m_genVideo{};                // output video file
+  cv::VideoWriter m_overlayMatteVideo{};
+  cv::VideoWriter m_overlayImageVideo{};
+  // (name written, requested name) of output videos written under an ASCII temporary name; renamed in Stop().
+  std::vector<std::pair<std::string, std::string>> m_pendingRenames;
   unsigned m_srcWidth, m_srcHeight;
   unsigned m_frameCount;
   std::vector<std::vector<NvAR_LipSyncRegion>> m_lipSyncRegions;
 
   // Output values for debugging.
   NvAR_LipSyncActivation m_lipSyncActivation = {};
-
-  std::string m_outParentPath, m_outFilename;  // Decomposition of FLAG_outFile.
 };
 
 App::App() {
@@ -446,6 +492,20 @@ App::Err App::CreateEffect() {
     return Err::errSDK;
   }
 
+  if (!FLAG_cacheDir.empty()) {
+    err = NvAR_SetString(m_lipSyncHandle, NvAR_Parameter_Config(ModelCacheDir), FLAG_cacheDir.c_str());
+    if (err) {
+      std::cout << NvCV_GetErrorStringFromCode(err) << std::endl;
+      return Err::errSDK;
+    }
+  }
+
+  err = NvAR_SetU32(m_lipSyncHandle, NvAR_Parameter_Config(ModelCacheMode), FLAG_cacheMode);
+  if (err) {
+    std::cout << NvCV_GetErrorStringFromCode(err) << std::endl;
+    return Err::errSDK;
+  }
+
   err = NvAR_SetU32(m_lipSyncHandle, NvAR_Parameter_Config(Language), FLAG_language);
   if (err) {
     std::cout << NvCV_GetErrorStringFromCode(err) << std::endl;
@@ -468,7 +528,9 @@ App::Err App::CreateEffect() {
 }
 
 App::Err App::InitOfflineMode() {
-  if (!m_cap.open(FLAG_inVid)) {
+  // OpenCV takes ANSI names on Windows: convert the UTF-8 name, if needed through a temporary ASCII-named link/copy.
+  const std::string native_input = Utf8ToAnsiPath(FLAG_inVid.c_str(), &m_inVidLink.name);
+  if (native_input.empty() || !m_cap.open(native_input)) {
     printf("ERROR: Unable to open the source video file \"%s\" \n", FLAG_inVid.c_str());
     return Err::errSourceFile;
   }
@@ -509,40 +571,64 @@ App::Err App::ReadActiveSpeakerDetectionFile() {
   return Err::errNone;
 }
 
+// Create a directory, and any missing parents, given its UTF-8 path. OpenCV's createDirectories takes an ANSI path on
+// Windows, so it cannot create a directory whose name has characters outside the system code page.
+static bool CreateDirectoriesUtf8(const std::string& dir) {
+#ifdef _WIN32
+  const std::wstring wide = Utf8ToWide(dir.c_str());
+  if (wide.empty()) return false;
+  for (size_t i = 1; i < wide.size(); ++i) {  // Each prefix up to a separator; failures such as "exists" are fine
+    if ((wide[i] == L'\\' || wide[i] == L'/') && wide[i - 1] != L':') CreateDirectoryW(wide.substr(0, i).c_str(), nullptr);
+  }
+  CreateDirectoryW(wide.c_str(), nullptr);
+  const DWORD attrs = GetFileAttributesW(wide.c_str());
+  return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
+  return cv::utils::fs::createDirectories(dir);
+#endif
+}
+
 App::Err App::InitOutput() {
-  cv::Mat img;
   cv::Size frame_size(m_srcWidth, m_srcHeight);
 
-  if (FLAG_captureOutputs) {
-    if (FLAG_outFile.empty()) {
-      const size_t ext_index = FLAG_inAudio.find_last_of(".");
-      const std::string prefix = FLAG_inAudio.substr(0, ext_index);
-      FLAG_outFile = prefix + "_output.mp4";
+  auto open_output = [&](const std::string& output_path, const char* output_name, cv::VideoWriter* writer) {
+    if (output_path.empty()) {
+      return true;
     }
 
-    // Decompose FLAG_outFile into parent path and filename.
-    const size_t sep_index = FLAG_outFile.find_last_of("/\\");
-    if (sep_index == std::string::npos) {
-      m_outParentPath = ".";
-      m_outFilename = FLAG_outFile;
-    } else {
-      m_outParentPath = FLAG_outFile.substr(0, sep_index);
-      m_outFilename = FLAG_outFile.substr(sep_index + 1);
-      // Create the output parent path, if necessary.
-      if (!cv::utils::fs::createDirectories(m_outParentPath)) {
-        printf("ERROR: Unable to create the output directory \"%s\" \n", m_outParentPath.c_str());
-        return Err::errGeneral;
+    const size_t separator_index = output_path.find_last_of("/\\");
+    if (separator_index != std::string::npos) {
+      const std::string parent_path = output_path.substr(0, separator_index + 1);
+      if (!CreateDirectoriesUtf8(parent_path)) {
+        printf("ERROR: Unable to create the output directory \"%s\" \n", parent_path.c_str());
+        return false;
       }
     }
 
-    if (FLAG_debug) {
-      printf("fps of generated video is %f\n", m_fps);
+    // OpenCV takes ANSI names on Windows: a name that cannot be expressed in the system code page is written under an
+    // ASCII temporary name, and renamed in Stop() once the video is closed.
+    bool needs_rename = false;
+    const std::string native_output = Utf8ToAnsiWritePath(output_path.c_str(), &needs_rename);
+    if (native_output.empty() ||
+        !writer->open(native_output, StringToFourcc(FLAG_captureCodec), static_cast<double>(m_fps), frame_size)) {
+      printf("ERROR: Unable to open the %s output video file \"%s\" \n", output_name, output_path.c_str());
+      return false;
     }
-    if (!m_genVideo.open(FLAG_outFile, StringToFourcc(FLAG_captureCodec), (double)m_fps, frame_size)) {
-      printf("ERROR: Unable to open the output video file \"%s\" \n", FLAG_outFile.c_str());
-      return Err::errGeneral;
-    }
+    if (needs_rename) m_pendingRenames.emplace_back(native_output, output_path);
+
+    return true;
+  };
+
+  if (!open_output(FLAG_outVideo, "generated", &m_genVideo) ||
+      !open_output(FLAG_outOverlayVideo, "OverlayImage", &m_overlayImageVideo) ||
+      !open_output(FLAG_outOverlayMatte, "OverlayMatte", &m_overlayMatteVideo)) {
+    return Err::errGeneral;
   }
+
+  if (FLAG_debug && (!FLAG_outVideo.empty() || !FLAG_outOverlayVideo.empty() || !FLAG_outOverlayMatte.empty())) {
+    printf("fps of generated video is %f\n", m_fps);
+  }
+
   return Err::errNone;
 }
 
@@ -587,8 +673,15 @@ App::Err App::Run(void) {
     printf("Size of the video frame: %dx%d\n", m_srcWidth, m_srcHeight);
   }
 
-  // Allocate Source Image GPU
-  err = NvCVImage_Alloc(&g_src, m_srcWidth, m_srcHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1);
+  // Keep the decoded frame in mapped host memory when requested.
+  const unsigned host_mem_space = FLAG_usePinnedMemory ? NVCV_CPU_PINNED : NVCV_CPU;
+  RETURN_APPERR_IF_NVERR(
+      err = NvCVImage_Alloc(&c_src, m_srcWidth, m_srcHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, host_mem_space, 1),
+      errSDK);
+  if (!FLAG_usePinnedMemory) {
+    RETURN_APPERR_IF_NVERR(
+        err = NvCVImage_Alloc(&g_src, m_srcWidth, m_srcHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1), errSDK);
+  }
 
   // get input sample rate
   unsigned int input_sample_rate = 0;
@@ -615,10 +708,49 @@ App::Err App::Run(void) {
   }
 
   // Setup output images
-  err = NvCVImage_Alloc(&m_cDst, m_srcWidth, m_srcHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_CPU, 1);
-  err = NvCVImage_Alloc(&m_gDst, m_srcWidth, m_srcHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1);
   RETURN_APPERR_IF_NVERR(
-      err = NvAR_SetObject(m_lipSyncHandle, NvAR_Parameter_Output(Image), &m_gDst, sizeof(NvCVImage)), errSDK);
+      err = NvCVImage_Alloc(&m_cDst, m_srcWidth, m_srcHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, host_mem_space, 1),
+      errSDK);
+  NvCVImage* output_image = &m_cDst;
+  if (!FLAG_usePinnedMemory) {
+    RETURN_APPERR_IF_NVERR(
+        err = NvCVImage_Alloc(&m_gDst, m_srcWidth, m_srcHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1), errSDK);
+    output_image = &m_gDst;
+  }
+  RETURN_APPERR_IF_NVERR(
+      err = NvAR_SetObject(m_lipSyncHandle, NvAR_Parameter_Output(Image), output_image, sizeof(NvCVImage)), errSDK);
+
+  if (!FLAG_outOverlayMatte.empty()) {
+    RETURN_APPERR_IF_NVERR(err = NvCVImage_Alloc(&m_cOverlayMatte, m_srcWidth, m_srcHeight, NVCV_A, NVCV_U8,
+                                                 NVCV_PLANAR, host_mem_space, 1),
+                           errSDK);
+    NvCVImage* output_overlay_matte = &m_cOverlayMatte;
+    if (!FLAG_usePinnedMemory) {
+      RETURN_APPERR_IF_NVERR(
+          err = NvCVImage_Alloc(&m_gOverlayMatte, m_srcWidth, m_srcHeight, NVCV_A, NVCV_U8, NVCV_PLANAR, NVCV_GPU, 1),
+          errSDK);
+      output_overlay_matte = &m_gOverlayMatte;
+    }
+    RETURN_APPERR_IF_NVERR(err = NvAR_SetObject(m_lipSyncHandle, NvAR_Parameter_Output(OverlayMatte),
+                                                output_overlay_matte, sizeof(NvCVImage)),
+                           errSDK);
+  }
+
+  if (!FLAG_outOverlayVideo.empty()) {
+    RETURN_APPERR_IF_NVERR(err = NvCVImage_Alloc(&m_cOverlayImage, m_srcWidth, m_srcHeight, NVCV_BGR, NVCV_U8,
+                                                 NVCV_CHUNKY, host_mem_space, 1),
+                           errSDK);
+    NvCVImage* output_overlay_image = &m_cOverlayImage;
+    if (!FLAG_usePinnedMemory) {
+      RETURN_APPERR_IF_NVERR(
+          err = NvCVImage_Alloc(&m_gOverlayImage, m_srcWidth, m_srcHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1),
+          errSDK);
+      output_overlay_image = &m_gOverlayImage;
+    }
+    RETURN_APPERR_IF_NVERR(err = NvAR_SetObject(m_lipSyncHandle, NvAR_Parameter_Output(OverlayImage),
+                                                output_overlay_image, sizeof(NvCVImage)),
+                           errSDK);
+  }
 
   RETURN_APPERR_IF_NVERR(err = NvAR_SetObject(m_lipSyncHandle, NvAR_Parameter_Output(Activation), &m_lipSyncActivation,
                                               sizeof(NvAR_LipSyncActivation)),
@@ -633,6 +765,7 @@ App::Err App::Run(void) {
   unsigned int last_audio_end_sample = 0;
   float estimated_video_frame_duration = 1.0f / m_fps;
   cv::Mat img;
+  (void)CVWrapperForNvCVImage(&c_src, &img);
 
   bool audio_finished = false;
   bool video_finished = false;
@@ -769,10 +902,13 @@ App::Err App::Run(void) {
         err = NvAR_SetU32(m_lipSyncHandle, NvAR_Parameter_Input(HeadMovementSpeed), FLAG_headMovementSpeed), errSDK);
 
     if (got_video_frame) {
-      (void)NVWrapperForCVMat(&img, &c_src);
-      RETURN_APPERR_IF_NVERR(err = NvCVImage_Transfer(&c_src, &g_src, 1, m_stream, &tmp), errSDK);
+      NvCVImage* input_image = &c_src;
+      if (!FLAG_usePinnedMemory) {
+        RETURN_APPERR_IF_NVERR(err = NvCVImage_Transfer(&c_src, &g_src, 1, m_stream, &tmp), errSDK);
+        input_image = &g_src;
+      }
       RETURN_APPERR_IF_NVERR(
-          err = NvAR_SetObject(m_lipSyncHandle, NvAR_Parameter_Input(Image), &g_src, sizeof(NvCVImage)), errSDK);
+          err = NvAR_SetObject(m_lipSyncHandle, NvAR_Parameter_Input(Image), input_image, sizeof(NvCVImage)), errSDK);
     }
 
     // Run the feature.
@@ -792,7 +928,9 @@ App::Err App::ProcessOutputVideo() {
   NvCV_Status err = NVCV_SUCCESS;
   cv::Mat o_dst;
 
-  err = NvCVImage_Transfer(&m_gDst, &m_cDst, 1.f, m_stream, &m_tmp);
+  if (!FLAG_usePinnedMemory) {
+    RETURN_APPERR_IF_NVERR(err = NvCVImage_Transfer(&m_gDst, &m_cDst, 1.f, m_stream, &m_tmp), errSDK);
+  }
   (void)CVWrapperForNvCVImage(&m_cDst, &o_dst);
 
   if (FLAG_debug) {
@@ -834,6 +972,29 @@ App::Err App::ProcessOutputVideo() {
   if (m_genVideo.isOpened()) {
     m_genVideo.write(o_dst);
   }
+
+  if (m_overlayMatteVideo.isOpened()) {
+    cv::Mat overlay_matte;
+    cv::Mat overlay_matte_bgr;
+    if (!FLAG_usePinnedMemory) {
+      RETURN_APPERR_IF_NVERR(err = NvCVImage_Transfer(&m_gOverlayMatte, &m_cOverlayMatte, 1.f, m_stream, &m_tmp),
+                             errSDK);
+    }
+    (void)CVWrapperForNvCVImage(&m_cOverlayMatte, &overlay_matte);
+    cv::cvtColor(overlay_matte, overlay_matte_bgr, cv::COLOR_GRAY2BGR);
+    m_overlayMatteVideo.write(overlay_matte_bgr);
+  }
+
+  if (m_overlayImageVideo.isOpened()) {
+    cv::Mat overlay_image;
+    if (!FLAG_usePinnedMemory) {
+      RETURN_APPERR_IF_NVERR(err = NvCVImage_Transfer(&m_gOverlayImage, &m_cOverlayImage, 1.f, m_stream, &m_tmp),
+                             errSDK);
+    }
+    (void)CVWrapperForNvCVImage(&m_cOverlayImage, &overlay_image);
+    m_overlayImageVideo.write(overlay_image);
+  }
+
   return Err::errNone;
 }
 
@@ -844,7 +1005,24 @@ App::Err App::Stop(void) {
   if (m_genVideo.isOpened()) {
     m_genVideo.release();
   }
-  return Err::errNone;
+  if (m_overlayMatteVideo.isOpened()) {
+    m_overlayMatteVideo.release();
+  }
+  if (m_overlayImageVideo.isOpened()) {
+    m_overlayImageVideo.release();
+  }
+  // The videos are closed now, so those written under a temporary name can get their requested name.
+  Err err = Err::errNone;
+  for (const auto& names : m_pendingRenames) {
+    if (!AnsiRenameToUtf8(names.first.c_str(), names.second.c_str())) {
+      // Keep the written video under its temporary name rather than delete the only copy.
+      printf("ERROR: Unable to rename \"%s\" to \"%s\"; the output is left in \"%s\"\n", names.first.c_str(),
+             names.second.c_str(), names.first.c_str());
+      err = Err::errGeneral;
+    }
+  }
+  m_pendingRenames.clear();
+  return err;
 }
 
 const char* App::ErrorStringFromCode(App::Err code) {
@@ -886,11 +1064,11 @@ char* g_nvARSDKPath = NULL;
  * main
  ********************************************************************************/
 
-int main(int argc, char** argv) {
+static int SamplesMain(int argc, char** argv) {
   // Parse the arguments
-  if (ParseMyArgs(argc, argv)) {
-    return 100;
-  }
+  const int num_errs = ParseMyArgs(argc, argv);
+  if (num_errs == kHelpRequested) return 0;
+  if (num_errs) return num_errs;
 
   App app;
   App::Err app_err = App::Err::errNone;
@@ -940,12 +1118,39 @@ int main(int argc, char** argv) {
 
   BAIL_IF_ERR(app_err);
 
-  if (FLAG_captureOutputs && FLAG_verbose) {
-    printf("Output video saved at %s", FLAG_outFile.c_str());
+  if (FLAG_verbose) {
+    if (!FLAG_outVideo.empty()) {
+      printf("Output video saved at %s\n", FLAG_outVideo.c_str());
+    }
+    if (!FLAG_outOverlayVideo.empty()) {
+      printf("OverlayImage video saved at %s\n", FLAG_outOverlayVideo.c_str());
+    }
+    if (!FLAG_outOverlayMatte.empty()) {
+      printf("OverlayMatte video saved at %s\n", FLAG_outOverlayMatte.c_str());
+    }
   }
 
 bail:
   if (app_err) printf("ERROR: %s\n", app.ErrorStringFromCode(app_err));
-  app.Stop();
+  {
+    const App::Err stop_err = app.Stop();  // Closes the videos and gives temporarily-named outputs their names
+    if (!app_err) app_err = stop_err;
+  }
   return (int)app_err;
 }
+
+#ifdef _WIN32
+// On Windows, main() receives the arguments in the ANSI code page. Take them as UTF-16 and pass them on as UTF-8, so
+// that file names and the model path may contain any character.
+int wmain(int argc, wchar_t* wargv[]) {
+  std::vector<std::string> u8args(argc);
+  std::vector<char*> u8argv(argc);
+  for (int i = 0; i < argc; ++i) {
+    u8args[i] = WideToUtf8(wargv[i]);
+    u8argv[i] = &u8args[i][0];
+  }
+  return SamplesMain(argc, u8argv.data());
+}
+#else
+int main(int argc, char** argv) { return SamplesMain(argc, argv); }
+#endif

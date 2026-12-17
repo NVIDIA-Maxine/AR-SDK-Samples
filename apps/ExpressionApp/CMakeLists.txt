@@ -53,6 +53,8 @@ set(APP_CORE_SRCS
   ExpressionApp.cpp
   meshRenderer.cpp meshRenderer.h
   directoryIterator.cpp directoryIterator.h
+  ${ARSDKSampleApps_utils_DIR}/unicodeUtf8Utils.cpp
+  ${ARSDKSampleApps_utils_DIR}/unicodeUtf8Utils.h
 )
 
 set(GL_BACKEND_SRCS

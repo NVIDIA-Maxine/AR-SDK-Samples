@@ -54,3 +54,5 @@ Command-Line Arguments for the Gaze Redirection Triton Client Application
 | `--gaze_yaw_threshold_high`    | Yaw of estimated gaze in degrees (float value) at which redirection starts transitioning away from camera and towards estimated gaze (default `30.0`) |
 | `--head_pitch_threshold_high`  | Pitch of estimated head pose in degrees (float value) at which redirection starts transitioning away from camera and towards estimated gaze (default `25.0`) |
 | `--head_yaw_threshold_high`    | Yaw of estimated head pose in degrees (float value) at which redirection starts transitioning away from camera and towards estimated gaze (default `30.0`) |
+
+Each `_threshold_low` value must be less than the matching `_threshold_high` value; otherwise the application prints an error and exits without processing.

@@ -38,6 +38,7 @@
 #include "nvARActiveSpeakerDetection.h"
 #include "nvAR_defs.h"
 #include "nvCVOpenCV.h"
+#include "unicodeUtf8Utils.h"
 #include "waveReadWrite.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -69,6 +70,12 @@
 #define SAMPLE_RATE_UNINITIALIZED 0
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+/// Static constants                                                                                                 ///
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+static constexpr int kHelpRequested = -1;
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Global variables                                                                                                   //
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -82,6 +89,8 @@ std::vector<std::string> FLAG_inAudios;
 std::string FLAG_outVideo;
 std::string FLAG_outJson;
 std::string FLAG_modelPath;
+std::string FLAG_cacheDir;
+unsigned FLAG_cacheMode = 0;
 std::string FLAG_log;
 std::string FLAG_codec = "mp4v";   // FourCC for output video
 float FLAG_syncTolerance = -1.0f;  // [0, 1] to set; -1 = unset (use SDK default)
@@ -90,6 +99,7 @@ std::string FLAG_diarization;
 bool FLAG_enableVad = true;
 bool FLAG_filterSilent = false;
 bool FLAG_enableVaSmoothing = true;
+bool FLAG_usePinnedMemory = false;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 /// Types                                                                                                            ///
@@ -123,8 +133,12 @@ class App {
   NvCVImage m_InputImageGpu;
   NvCVImage m_tmpImage;
 
+  // Must be declared before `m_vidIn` so that it is destroyed after the video is closed.
+  TempFileRemover m_inVideoLink;
   cv::VideoCapture m_vidIn;
   cv::VideoWriter m_vidOut;
+  std::string m_outNative;          // Name the writer uses; renamed to m_outFile in Stop() if they differ.
+  bool m_outNeedsRename = false;
   cv::Mat m_imgIn;
   cv::Mat m_imgOut;
 
@@ -362,6 +376,9 @@ static void Usage() {
       " --out_json=<path>          output JSONL file path (optional)\n"
       " --codec=<fourcc>           FOURCC for output video (default: mp4v; e.g. avc1 for H.264)\n"
       " --model_path=<path>        directory containing the TRT models (required)\n"
+      " --cache_dir=<path>         model cache directory (default: model_path/cache) [WoA only, e.g. RTX Spark]\n"
+      " --cache_mode=(0|1|2)       model cache mode: 0=Auto, 1=Disabled, 2=ForceRegenerate (default 0) [WoA only, e.g. "
+      "RTX Spark]\n"
       " --log=<file>               log SDK errors to file, \"stderr\" or \"\" (default: stderr)\n"
       " --log_level=<N>            log level: {0, 1, 2, 3} = {FATAL, ERROR, WARNING, INFO} (default: 1)\n"
       " --sync_tolerance=<f>       min sync score [0, 1] to consider speaking (-1 = unset, use SDK default)\n"
@@ -372,6 +389,7 @@ static void Usage() {
       " --filter_silent[=(true|false)] filter candidate audio IDs using silent-track filtering instead of denoiser VAD "
       "(default: false)\n"
       " --enable_va_smoothing[=(true|false)] enable voice activity smoothing (default: true)\n"
+      " --use_pinned_memory[=(true|false)] use NVCV_CPU_PINNED memory for the input image (default: false)\n"
       "                            Denoiser VAD and silent-track filtering are mutually exclusive. To use silent-track "
       "filtering,\n"
       "                            pass --enable_vad=false --filter_silent=true.\n"
@@ -387,26 +405,30 @@ static int ParseMyArgs(int argc, char** argv) {
     const char* arg = *argv;
     if (arg[0] != '-') {
       continue;
-    } else if ((arg[1] == '-') &&                                                  //
-               (GetFlagArgVal("verbose", arg, &FLAG_verbose, &errs) ||             //
-                GetFlagArgVal("show", arg, &FLAG_show, &errs) ||                   //
-                GetFlagArgVal("in_video", arg, &FLAG_inVideo) ||                   //
-                GetFlagArgValAndSplit("in_audios", arg, &FLAG_inAudios) ||         //
-                GetFlagArgVal("out_video", arg, &FLAG_outVideo) ||                 //
-                GetFlagArgVal("out_json", arg, &FLAG_outJson) ||                   //
-                GetFlagArgVal("codec", arg, &FLAG_codec) ||                        //
-                GetFlagArgVal("model_path", arg, &FLAG_modelPath) ||               //
-                GetFlagArgVal("log", arg, &FLAG_log) ||                            //
-                GetFlagArgVal("log_level", arg, &FLAG_logLevel) ||                 //
-                GetFlagArgVal("sync_tolerance", arg, &FLAG_syncTolerance) ||       //
-                GetFlagArgVal("max_sync_faces", arg, &FLAG_maxSyncFaces) ||        //
-                GetFlagArgVal("diarization", arg, &FLAG_diarization) ||            //
-                GetFlagArgVal("enable_vad", arg, &FLAG_enableVad, &errs) ||        //
-                GetFlagArgVal("filter_silent", arg, &FLAG_filterSilent, &errs) ||  //
-                GetFlagArgVal("enable_va_smoothing", arg, &FLAG_enableVaSmoothing, &errs))) {
+    } else if ((arg[1] == '-') &&                                                             //
+               (GetFlagArgVal("verbose", arg, &FLAG_verbose, &errs) ||                        //
+                GetFlagArgVal("show", arg, &FLAG_show, &errs) ||                              //
+                GetFlagArgVal("in_video", arg, &FLAG_inVideo) ||                              //
+                GetFlagArgValAndSplit("in_audios", arg, &FLAG_inAudios) ||                    //
+                GetFlagArgVal("out_video", arg, &FLAG_outVideo) ||                            //
+                GetFlagArgVal("out_json", arg, &FLAG_outJson) ||                              //
+                GetFlagArgVal("codec", arg, &FLAG_codec) ||                                   //
+                GetFlagArgVal("model_path", arg, &FLAG_modelPath) ||                          //
+                GetFlagArgVal("log", arg, &FLAG_log) ||                                       //
+                GetFlagArgVal("log_level", arg, &FLAG_logLevel) ||                            //
+                GetFlagArgVal("sync_tolerance", arg, &FLAG_syncTolerance) ||                  //
+                GetFlagArgVal("max_sync_faces", arg, &FLAG_maxSyncFaces) ||                   //
+                GetFlagArgVal("diarization", arg, &FLAG_diarization) ||                       //
+                GetFlagArgVal("enable_vad", arg, &FLAG_enableVad, &errs) ||                   //
+                GetFlagArgVal("filter_silent", arg, &FLAG_filterSilent, &errs) ||             //
+                GetFlagArgVal("enable_va_smoothing", arg, &FLAG_enableVaSmoothing, &errs) ||  //
+                GetFlagArgVal("use_pinned_memory", arg, &FLAG_usePinnedMemory, &errs) ||      //
+                GetFlagArgVal("cache_dir", arg, &FLAG_cacheDir) ||                            //
+                GetFlagArgVal("cache_mode", arg, &FLAG_cacheMode))) {
       continue;
     } else if (GetFlagArgVal("help", arg, &help)) {
       Usage();
+      return kHelpRequested;
     }
   }
   return errs;
@@ -443,7 +465,9 @@ NvCV_Status App::SetInputVideo(const std::string& file) {
   NvCV_Status err = NVCV_SUCCESS;
   m_inVideoFile = file;
 
-  if (!m_vidIn.open(file)) {
+  // OpenCV takes ANSI names on Windows: convert the UTF-8 name, if needed through a temporary ASCII-named link/copy.
+  const std::string native_input = Utf8ToAnsiPath(file.c_str(), &m_inVideoLink.name);
+  if (native_input.empty() || !m_vidIn.open(native_input)) {
     std::cout << "ERROR: Unable to open video file: " << file << std::endl;
     BAIL(err, NVCV_ERR_READ);
   }
@@ -508,11 +532,6 @@ NvCV_Status App::SetOutputVideo(const std::string& file) {
 
 NvCV_Status App::SetOutputJson(const std::string& file) {
   m_outJsonFile = file;
-  m_jsonOutputStream.open(m_outJsonFile);
-  if (!m_jsonOutputStream.good()) {
-    std::cout << "ERROR: Could not open JSON output file: " << m_outJsonFile << std::endl;
-    return NVCV_ERR_WRITE;
-  }
   return NVCV_SUCCESS;
 }
 
@@ -520,6 +539,7 @@ NvCV_Status App::Init() {
   NvCV_Status err = NVCV_SUCCESS;
 
   int codec_fourcc;
+  unsigned input_mem_space = NVCV_CPU;
   codec_fourcc = StringToFourcc(FLAG_codec);
 
   // Update number of audio streams based on loaded audio files
@@ -540,8 +560,11 @@ NvCV_Status App::Init() {
     }
     m_hasDiarization = true;
     m_numAudioStreams = static_cast<unsigned int>(m_diarizationReader.maxSpeakerId()) + 1u;
-    m_audioSamples.assign(m_numAudioStreams, m_audioSamples[0]);
-    m_audioNumSamples.assign(m_numAudioStreams, m_audioNumSamples[0]);
+    // Save values before assign can invalidate references into the vectors.
+    std::vector<float>* const mixdown_samples = m_audioSamples[0];
+    const unsigned int mixdown_sample_count = m_audioNumSamples[0];
+    m_audioSamples.assign(m_numAudioStreams, mixdown_samples);
+    m_audioNumSamples.assign(m_numAudioStreams, mixdown_sample_count);
     if (FLAG_verbose) {
       std::cout << "Loaded diarization with " << m_diarizationReader.numSpeakers()
                 << " speakers (max speaker_id=" << m_diarizationReader.maxSpeakerId() << ")" << std::endl;
@@ -558,6 +581,14 @@ NvCV_Status App::Init() {
 
   // Configure feature
   err = NvAR_SetString(m_speakerDetectionHandle, NvAR_Parameter_Config(ModelDir), FLAG_modelPath.c_str());
+  BAIL_IF_ERR(err);
+
+  if (!FLAG_cacheDir.empty()) {
+    err = NvAR_SetString(m_speakerDetectionHandle, NvAR_Parameter_Config(ModelCacheDir), FLAG_cacheDir.c_str());
+    BAIL_IF_ERR(err);
+  }
+
+  err = NvAR_SetU32(m_speakerDetectionHandle, NvAR_Parameter_Config(ModelCacheMode), FLAG_cacheMode);
   BAIL_IF_ERR(err);
 
   err = NvAR_SetCudaStream(m_speakerDetectionHandle, NvAR_Parameter_Config(CUDAStream), m_cudaStream);
@@ -601,6 +632,12 @@ NvCV_Status App::Init() {
   // Diarization supplies active IDs directly; otherwise pass requested filtering flags through to SDK validation.
   m_flagsVal = GetSpeakerDetectionFlags(m_hasDiarization);
   err = NvAR_SetU32(m_speakerDetectionHandle, NvAR_Parameter_Config(Flags), m_flagsVal);
+  if (err == NVCV_ERR_PARAMETER && (m_flagsVal & NVARACTIVESPEAKERDETECTION_FLAG_ENABLE_VAD) != 0u &&
+      (m_flagsVal & NVARACTIVESPEAKERDETECTION_FLAG_FILTER_SILENT_TRACKS) != 0u) {
+    std::cerr << "ERROR: --enable_vad=true and --filter_silent=true are mutually exclusive. "
+                 "Use --enable_vad=false --filter_silent=true to select silent-track filtering."
+              << std::endl;
+  }
   BAIL_IF_ERR(err);
 
   if (FLAG_verbose) {
@@ -608,10 +645,16 @@ NvCV_Status App::Init() {
   }
 
   // Allocate images
-  err = NvCVImage_Realloc(&m_InputImageCpu, m_videoWidth, m_videoHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_CPU, 1);
+  input_mem_space = FLAG_usePinnedMemory ? NVCV_CPU_PINNED : NVCV_CPU;
+  err = NvCVImage_Realloc(&m_InputImageCpu, m_videoWidth, m_videoHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY,
+                          input_mem_space, 1);
   BAIL_IF_ERR(err);
-  err = NvCVImage_Realloc(&m_InputImageGpu, m_videoWidth, m_videoHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_CUDA, 1);
-  BAIL_IF_ERR(err);
+  CVWrapperForNvCVImage(&m_InputImageCpu, &m_imgIn);
+  if (!FLAG_usePinnedMemory) {
+    err =
+        NvCVImage_Realloc(&m_InputImageGpu, m_videoWidth, m_videoHeight, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_CUDA, 1);
+    BAIL_IF_ERR(err);
+  }
 
   // Set up speaker data input for each audio stream
   m_inputAudioFrames.resize(m_numAudioStreams);
@@ -632,8 +675,25 @@ NvCV_Status App::Init() {
   m_outputTrackingData.boxes = m_outputBoxes.data();
   m_outputTrackingData.max_boxes = static_cast<uint8_t>(m_outputBoxes.size());
 
+  if (!m_outJsonFile.empty()) {
+#ifdef _WIN32
+    m_jsonOutputStream.open(Utf8ToWide(m_outJsonFile.c_str()));  // UTF-16 path, so any UTF-8 name works
+#else
+    m_jsonOutputStream.open(m_outJsonFile);
+#endif
+    if (!m_jsonOutputStream.good()) {
+      std::cout << "ERROR: Could not open JSON output file: " << m_outJsonFile << std::endl;
+      return NVCV_ERR_WRITE;
+    }
+  }
+
   // Open output video writer
-  if (!m_vidOut.open(m_outFile, codec_fourcc, m_videoFps, cv::Size(m_videoWidth, m_videoHeight))) {
+  // OpenCV takes ANSI names on Windows: a name that cannot be expressed in the system code page is written under an
+  // ASCII temporary name, and renamed in Stop() once the video is closed.
+  m_outNative = Utf8ToAnsiWritePath(m_outFile.c_str(), &m_outNeedsRename);
+  if (m_outNative.empty() ||
+      !m_vidOut.open(m_outNative, codec_fourcc, m_videoFps, cv::Size(m_videoWidth, m_videoHeight))) {
+    m_outNeedsRename = false;
     std::cout << "ERROR: Unable to open output video file: " << m_outFile << std::endl;
     return NVCV_ERR_WRITE;
   }
@@ -728,13 +788,15 @@ NvCV_Status App::Run() {
     if (!is_flushing) {
       m_frameCache.push_back(m_imgIn.clone());
 
-      // Transfer video frame to GPU
-      (void)NVWrapperForCVMat(&m_imgIn, &m_InputImageCpu);
-      err = NvCVImage_Transfer(&m_InputImageCpu, &m_InputImageGpu, 1.0f, m_cudaStream, &m_tmpImage);
-      BAIL_IF_ERR(err);
+      NvCVImage* input_image = &m_InputImageCpu;
+      if (!FLAG_usePinnedMemory) {
+        err = NvCVImage_Transfer(&m_InputImageCpu, &m_InputImageGpu, 1.0f, m_cudaStream, &m_tmpImage);
+        BAIL_IF_ERR(err);
+        input_image = &m_InputImageGpu;
+      }
 
       // Set inputs
-      err = NvAR_SetObject(m_speakerDetectionHandle, NvAR_Parameter_Input(Image), &m_InputImageGpu, sizeof(NvCVImage));
+      err = NvAR_SetObject(m_speakerDetectionHandle, NvAR_Parameter_Input(Image), input_image, sizeof(NvCVImage));
       BAIL_IF_ERR(err);
 
       m_frameCount++;
@@ -914,10 +976,21 @@ bail:
 }
 
 NvCV_Status App::Stop() {
+  NvCV_Status rename_err = NVCV_SUCCESS;
   // Clean up
   if (m_vidOut.isOpened()) m_vidOut.release();
   if (m_vidIn.isOpened()) m_vidIn.release();
   if (m_jsonOutputStream.is_open()) m_jsonOutputStream.close();
+  // The video is closed now, so if it was written under a temporary name it can get its requested name.
+  if (m_outNeedsRename) {
+    m_outNeedsRename = false;
+    if (!AnsiRenameToUtf8(m_outNative.c_str(), m_outFile.c_str())) {
+      // Keep the written video under its temporary name rather than delete the only copy.
+      std::cout << "ERROR: Unable to rename \"" << m_outNative << "\" to \"" << m_outFile
+                << "\"; the output is left in \"" << m_outNative << "\"" << std::endl;
+      rename_err = NVCV_ERR_WRITE;
+    }
+  }
   if (FLAG_show) cv::destroyAllWindows();
 
   NvCVImage_Dealloc(&m_InputImageCpu);
@@ -934,20 +1007,21 @@ NvCV_Status App::Stop() {
     m_speakerDetectionHandle = nullptr;
   }
 
-  return NVCV_SUCCESS;
+  return rename_err;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Main                                                                                                               //
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-int main(int argc, char** argv) {
+static int SamplesMain(int argc, char** argv) {
   int errs = 0;
   NvCV_Status err = NVCV_SUCCESS;
   App app;
 
   // Parse command-line arguments
   errs = ParseMyArgs(argc, argv);
+  if (errs == kHelpRequested) return 0;
   if (errs) {
     Usage();
     return errs;
@@ -1003,7 +1077,7 @@ int main(int argc, char** argv) {
   err = app.Run();
   BAIL_IF_ERR(err);
 
-bail: {
+bail : {
   const NvCV_Status stop_err = app.Stop();
   if (err == NVCV_SUCCESS) {
     err = stop_err;
@@ -1011,3 +1085,19 @@ bail: {
 }
   return static_cast<int>(err);
 }
+
+#ifdef _WIN32
+// On Windows, main() receives the arguments in the ANSI code page. Take them as UTF-16 and pass them on as UTF-8, so
+// that file names and the model path may contain any character.
+int wmain(int argc, wchar_t* wargv[]) {
+  std::vector<std::string> u8args(argc);
+  std::vector<char*> u8argv(argc);
+  for (int i = 0; i < argc; ++i) {
+    u8args[i] = WideToUtf8(wargv[i]);
+    u8argv[i] = &u8args[i][0];
+  }
+  return SamplesMain(argc, u8argv.data());
+}
+#else
+int main(int argc, char** argv) { return SamplesMain(argc, argv); }
+#endif

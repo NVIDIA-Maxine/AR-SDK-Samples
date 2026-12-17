@@ -52,6 +52,8 @@
 // Global variables                                                                                                   //
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+static constexpr int kHelpRequested = -1;
+
 char* g_nvARSDKPath = NULL;
 
 bool FLAG_verbose = false;
@@ -168,7 +170,6 @@ class App {
   // Batched input/output parameters (indexed by video stream index)
   std::vector<uint32_t> m_newShotBatched;  // Input: shot change mode per video stream
   std::vector<uint32_t> m_flushBatched;    // Input: flush mode per video stream
-  std::vector<uint32_t> m_flagsBatched;    // Input: flags per video stream
 
   // Batch-position-indexed output arrays.
   std::vector<NvAR_ActiveSpeakerTrackingData> m_batchOutputTrackingData;  // Output at batch positions
@@ -426,7 +427,7 @@ static int ParseMyArgs(int argc, char** argv) {
           continue;
         } else if (GetFlagArgVal("help", arg, &help)) {
           Usage();
-          errs = 1;
+          return kHelpRequested;
         } else if (GetFlagArgValAndSplit("src_videos", arg, &FLAG_srcVideoFiles)) {
           continue;
         } else if (GetFlagArgValAndSplit("out_json", arg, &FLAG_outJsonFiles)) {
@@ -469,14 +470,32 @@ App::App()
 }
 
 App::~App() {
-  NvCVImage_Dealloc(&m_srcVid);
-  NvCVImage_Dealloc(&m_nvTempResult);
-  NvCVImage_Dealloc(&m_tmpImg);
-
   if (m_effect) {
+    // Also release states when initialization or output opening fails before inference.
+    for (uint32_t v = 0; v < m_arrayOfAllStateObjects.size(); ++v) {
+      if (m_arrayOfAllStateObjects[v] == nullptr) continue;
+      NvCV_Status err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(BatchSize), 1);
+      if (err == NVCV_SUCCESS) {
+        err = NvAR_SetObject(m_effect, NvAR_Parameter_InOut(State), &m_arrayOfAllStateObjects[v], 1);
+      }
+      if (err == NVCV_SUCCESS) {
+        err = ReleaseStream(v);
+      }
+      if (err == NVCV_SUCCESS) {
+        err = NvAR_SynchronizeTriton(m_effect);
+      }
+      if (err == NVCV_SUCCESS) {
+        m_arrayOfAllStateObjects[v] = nullptr;
+      } else {
+        fprintf(stderr, "ERROR: Failed to release Triton stream %u: %s\n", v, NvCV_GetErrorStringFromCode(err));
+      }
+    }
     NvAR_Destroy(m_effect);
     m_effect = nullptr;
   }
+  NvCVImage_Dealloc(&m_srcVid);
+  NvCVImage_Dealloc(&m_nvTempResult);
+  NvCVImage_Dealloc(&m_tmpImg);
   if (m_cudaStream) NvAR_CudaStreamDestroy(m_cudaStream);
   if (m_triton) NvAR_DisconnectTritonServer(m_triton);
 
@@ -507,7 +526,25 @@ bail:
 }
 NvCV_Status App::Load() { return NvAR_Load(m_effect); }
 
-NvCV_Status App::InitStream(uint32_t n) { return NvAR_AllocateState(m_effect, &m_arrayOfAllStateObjects[n]); }
+NvCV_Status App::InitStream(uint32_t n) {
+  NvCV_Status err = NVCV_SUCCESS;
+  const uint32_t flags = GetSpeakerDetectionFlags(m_hasDiarization[n]);
+
+  BAIL_IF_ERR(err = NvAR_AllocateState(m_effect, &m_arrayOfAllStateObjects[n]));
+  BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(BatchSize), 1));
+  BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_InOut(State), &m_arrayOfAllStateObjects[n], 1));
+  err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(Flags), flags);
+  if (err == NVCV_ERR_PARAMETER && (flags & NVARACTIVESPEAKERDETECTION_FLAG_ENABLE_VAD) != 0u &&
+      (flags & NVARACTIVESPEAKERDETECTION_FLAG_FILTER_SILENT_TRACKS) != 0u) {
+    fprintf(stderr,
+            "ERROR: Video %u: --enable_vad=true and --filter_silent=true are mutually exclusive.\n"
+            "Set --filter_silent=false to use denoiser VAD, or --enable_vad=false to use silent-track filtering.\n", n);
+  }
+  BAIL_IF_ERR(err);
+
+bail:
+  return err;
+}
 
 NvCV_Status App::ReleaseStream(uint32_t n) { return NvAR_DeallocateState(m_effect, m_arrayOfAllStateObjects[n]); }
 
@@ -633,12 +670,6 @@ NvCV_Status App::SetParameters() {
 
   BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(MaxSyncFaces), FLAG_maxSyncFaces));
 
-  m_flagsBatched.resize(m_numVideoStreams);
-  for (uint32_t v = 0; v < m_numVideoStreams; ++v) {
-    // Diarization supplies active IDs directly; otherwise pass requested filtering flags through to SDK validation.
-    m_flagsBatched[v] = GetSpeakerDetectionFlags(m_hasDiarization[v]);
-  }
-
   // Set input image (first image in batch, pixels pointer gives access to full buffer)
   BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Input(Image),
                                    NthImage(0, m_srcVid.height / m_numVideoStreams, &m_srcVid, &m_inputImgView),
@@ -662,7 +693,6 @@ NvCV_Status App::BindStateParameters(uint32_t batch_index, uint32_t video_idx) {
                                    &m_batchOutputTrackingData[batch_index], sizeof(NvAR_ActiveSpeakerTrackingData)));
   BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Input(NewShot), m_newShotBatched[video_idx]));
   BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Input(Flush), m_flushBatched[video_idx]));
-  BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(Flags), m_flagsBatched[video_idx]));
 
 bail:
   return err;
@@ -674,6 +704,9 @@ NvCV_Status App::Initialize() {
   BAIL_IF_ERR(err = AllocateBuffers());
   BAIL_IF_ERR(err = SetParameters());
   BAIL_IF_ERR(err = Load());
+  for (uint32_t v = 0; v < m_numVideoStreams; ++v) {
+    BAIL_IF_ERR(err = InitStream(v));
+  }
 
   if (FLAG_verbose) {
     printf("Number of video streams: %u\n", m_numVideoStreams);
@@ -786,7 +819,9 @@ NvCV_Status App::OpenInputAudio() {
       BAIL(err, NVCV_ERR_PARSE);
     }
     const uint32_t n = static_cast<uint32_t>(probe.maxSpeakerId()) + 1u;
-    m_audioSamplesPerVideo[v].assign(n, m_audioSamplesPerVideo[v][0]);
+    // Save values before assign can invalidate references into the vectors.
+    std::vector<float>* const mixdown_samples = m_audioSamplesPerVideo[v][0];
+    m_audioSamplesPerVideo[v].assign(n, mixdown_samples);
     m_numAudioStreamsPerVideo[v] = n;
     if (n > m_maxAudioStreamsPerVideo) m_maxAudioStreamsPerVideo = n;
     if (FLAG_verbose) {
@@ -850,9 +885,9 @@ NvCV_Status App::Run() {
   NvCV_Status err = NVCV_SUCCESS;
 
   std::vector<uint32_t> batch_indices(m_numVideoStreams);
+  std::vector<uint32_t> retiring_streams;
   std::vector<double> frame_timestamp(m_numVideoStreams, 0.0);
   std::vector<bool> video_finished(m_numVideoStreams, false);
-  std::vector<bool> stream_initialized(m_numVideoStreams, false);
   std::vector<std::vector<uint32_t>> last_audio_end_samples(m_numVideoStreams);
   std::vector<std::vector<bool>> audio_finished(m_numVideoStreams);
 
@@ -897,12 +932,6 @@ NvCV_Status App::Run() {
         }
         video_finished[v] = true;
         continue;
-      }
-
-      // Initialize stream state on first valid frame
-      if (!stream_initialized[v]) {
-        BAIL_IF_ERR(err = InitStream(v));
-        stream_initialized[v] = true;
       }
 
       frame_timestamp[v] += 1.0 / static_cast<double>(m_videoFps);
@@ -994,7 +1023,7 @@ NvCV_Status App::Run() {
       }
       is_flushing = true;
       for (uint32_t v = 0; v < m_numVideoStreams; v++) {
-        if (!m_frameCachePerVideo[v].empty() && stream_initialized[v]) {
+        if (!m_frameCachePerVideo[v].empty() && m_arrayOfAllStateObjects[v] != nullptr) {
           // Set flush flag for this video
           m_flushBatched[v] = 1;
 
@@ -1040,15 +1069,27 @@ NvCV_Status App::Run() {
 
     // Triton requires NvAR_DeallocateState() - Called in ReleaseStream() - to be called just before the last
     // inference (NvAR_Run()) for that video stream to indicate that the sequence is complete.
+    retiring_streams.clear();
     for (uint32_t i = 0; i < batch_size_to_process; i++) {
       uint32_t video_idx = batch_indices[i];
       if (is_flushing && m_frameCachePerVideo[video_idx].size() == 1) {
-        ReleaseStream(video_idx);
+        const NvCV_Status release_err = ReleaseStream(video_idx);
+        if (err == NVCV_SUCCESS) {
+          err = release_err;
+        }
+        if (release_err == NVCV_SUCCESS) {
+          retiring_streams.push_back(video_idx);
+        }
       }
     }
+    BAIL_IF_ERR(err);
 
     BAIL_IF_ERR(err = NvAR_Run(m_effect));
     BAIL_IF_ERR(err = NvAR_SynchronizeTriton(m_effect));
+    // Synchronization deletes the client handles marked for retirement.
+    for (uint32_t video_idx : retiring_streams) {
+      m_arrayOfAllStateObjects[video_idx] = nullptr;
+    }
 
     // Cache output for each video in batch if ready
     // Read from batch positions (i) and store to video indices (video_idx)
@@ -1211,6 +1252,7 @@ int main(int argc, char** argv) {
   App app;
 
   num_errs = ParseMyArgs(argc, argv);
+  if (num_errs == kHelpRequested) return 0;
   if (num_errs) return num_errs;
 
   // Validate required inputs

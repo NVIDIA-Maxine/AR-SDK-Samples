@@ -52,6 +52,8 @@ set(APP_SRCS
   ${ARSDKSampleApps_utils_DIR}/renderingUtils.h
   ${ARSDKSampleApps_utils_DIR}/featureVertexName.cpp
   ${ARSDKSampleApps_utils_DIR}/featureVertexName.h
+  ${ARSDKSampleApps_utils_DIR}/unicodeUtf8Utils.cpp
+  ${ARSDKSampleApps_utils_DIR}/unicodeUtf8Utils.h
 )
 
 add_executable(GazeRedirectionApp

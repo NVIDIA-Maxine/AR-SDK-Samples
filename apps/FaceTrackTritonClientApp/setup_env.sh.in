@@ -113,7 +113,7 @@ then
 fi
 
 # Find feature library paths and add them to LD_LIBRARY_PATH
-_ARSDK_ROOT=$(cd $_ARSDK_LIB/..; pwd)
+_ARSDK_ROOT=$(cd "$_ARSDK_LIB/.."; pwd)
 _FEATURE_PATHS=`findfeaturelibpaths "$_ARSDK_ROOT"`
 
 add_ldlibpath "$_FEATURE_PATHS"

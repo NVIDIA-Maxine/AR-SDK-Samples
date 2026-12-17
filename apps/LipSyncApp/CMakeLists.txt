@@ -23,7 +23,7 @@
 # LipSyncApp #
 ##############
 
-set(REQUIRED_FEATURES nvARLipSync:1.2.0.0 nvARLandmarkDetection:1.2.0.0 nvARFaceBoxDetection:1.2.0.0 nvARFaceExpressions:1.2.0.0)
+set(REQUIRED_FEATURES nvARLipSync:1.2.1.0 nvARLandmarkDetection:1.2.0.0 nvARFaceBoxDetection:1.2.0.0)
 foreach(REQUIRED_FEATURE_AND_VERSION IN LISTS REQUIRED_FEATURES)
   verify_app_feature_dependency(${REQUIRED_FEATURE_AND_VERSION} RESULT)
   if(NOT RESULT)
@@ -51,6 +51,8 @@ set(APP_SRCS
   ${ARSDKSampleApps_utils_DIR}/wave.h
   ${ARSDKSampleApps_utils_DIR}/asdReader.cpp
   ${ARSDKSampleApps_utils_DIR}/asdReader.h
+  ${ARSDKSampleApps_utils_DIR}/unicodeUtf8Utils.cpp
+  ${ARSDKSampleApps_utils_DIR}/unicodeUtf8Utils.h
 )
 
 add_executable(LipSyncApp

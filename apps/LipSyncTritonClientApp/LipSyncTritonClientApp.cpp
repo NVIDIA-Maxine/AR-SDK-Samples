@@ -54,15 +54,20 @@
     }                               \
   } while (0)
 
+static constexpr int kHelpRequested = -1;
+
 char* g_nvARSDKPath = NULL;
 
 namespace LipsyncConstants {
 constexpr unsigned kInputSampleRate = 16000;
 constexpr unsigned kAudioNumChannels = 1;
+constexpr const char* kOverlayMatteOutputSuffix = "_overlay_matte";
+constexpr const char* kOverlayImageOutputSuffix = "_overlay_image";
 }  // namespace LipsyncConstants
 
 bool FLAG_verbose = false;
 bool FLAG_useTritonGRPC = false;
+bool FLAG_outputOverlay = false;
 std::string FLAG_tritonURL = "localhost:8001";
 std::string FLAG_outputNameTag = "output";
 std::string FLAG_outputCodec = "avc1";
@@ -165,18 +170,20 @@ static bool GetFlagArgValAndSplit(const char* flag, const char* arg, std::vector
 
 static void Usage() {
   printf(
-      "LipSyncTritonClient [flags ...] inFile1 [inFileN ...]\n"
+      "LipSyncTritonClientApp [flags ...]\n"
       "  where flags are:\n"
       "  --verbose[=(true|false)]           Print verbose information (default false).\n"
       "  --url=<URL>                        URL to the Triton server\n"
-      "  --grpc[=(true|false)]              use gRPC for data transfer to the Triton server instead of CUDA shared "
+      "  --grpc[=(true|false)]              Use gRPC for data transfer to the Triton server instead of CUDA shared "
       "memory.\n"
-      "  --output_name_tag=<string>         a string appended to each input video file to create the corresponding "
+      "  --output_name_tag=<string>         A string appended to each input video file to create the corresponding "
       "output file name\n"
       "  --output_codec=<fourcc>            FOURCC code for the desired codec (default H264)\n"
       "  --output_format=<format>           Format of the output video (default mp4)\n"
-      "  --log=<file>                       log SDK errors to a file, \"stderr\" or \"\" (default stderr)\n"
-      "  --log_level=<N>                    the desired log level: {0, 1, 2} = {FATAL, ERROR, WARNING}, respectively "
+      "  --output_overlay[=(true|false)]    Save OverlayImage and OverlayMatte output with `_overlay_image` and "
+      "`_overlay_matte` suffixes (default false)\n"
+      "  --log=<file>                       Log SDK errors to a file, \"stderr\" or \"\" (default stderr)\n"
+      "  --log_level=<N>                    The desired log level: {0, 1, 2} = {FATAL, ERROR, WARNING}, respectively "
       "(default 1)\n"
       "  --src_videos=<src1[, ...]>         Comma separated list of identically sized source video files\n"
       "  --src_audios=<src1[, ...]>         Comma separated list of source audio files\n"
@@ -184,7 +191,7 @@ static void Usage() {
       "  --head_movement_speed=<N>          Specify the expected speed of head motion in the input video: 0=SLOW, "
       "1=FAST. Default: 0 (SLOW)\n"
       " --language=<N>                      Specify whether to use a language-specific model for processing, or the "
-      "generic multi-language model: 0=Generic, 1=German, 2=French, 3=Spanish. Default: 0 (Generic)\n"
+      "generic multi-language model: 0=Generic, 1=German, 2=French, 3=Spanish, 4=Hindi. Default: 0 (Generic)\n"
       "  --help                             Print out this message\n");
 }
 
@@ -197,6 +204,13 @@ static int StringToFourcc(const std::string& str) {
   for (int n = (str.size() < 4) ? (int)str.size() : 4; n--;) x.c[n] = str[n];
   return x.i;
 }
+
+static std::string GetOutputVideoPath(const std::string& src_video, const char* suffix = "") {
+  const size_t period_loc = src_video.find_last_of(".");
+  const std::string base_path = src_video.substr(0, period_loc);
+  return base_path + "_" + FLAG_outputNameTag + suffix + "." + FLAG_outputFormat;
+}
+
 static int ParseMyArgs(int argc, char** argv) {
   int errs = 0;
   for (--argc, ++argv; argc--; ++argv) {
@@ -211,19 +225,24 @@ static int ParseMyArgs(int argc, char** argv) {
             GetFlagArgVal("log", arg, &FLAG_log) ||                                //
             GetFlagArgVal("output_codec", arg, &FLAG_outputCodec) ||               //
             GetFlagArgVal("output_format", arg, &FLAG_outputFormat) ||             //
+            GetFlagArgVal("output_overlay", arg, &FLAG_outputOverlay) ||           //
             GetFlagArgVal("head_movement_speed", arg, &FLAG_headMovementSpeed) ||  //
             GetFlagArgVal("language", arg, &FLAG_language) ||                      //
             GetFlagArgVal("log_level", arg, &FLAG_logLevel)) {
           continue;
         } else if (GetFlagArgVal("help", arg, &help)) {  // --help
           Usage();
-          errs = 1;
+          return kHelpRequested;
         } else if (GetFlagArgValAndSplit("src_videos", arg, FLAG_srcVideoFiles)) {
           continue;
         } else if (GetFlagArgValAndSplit("src_audios", arg, FLAG_srcAudioFiles)) {
           continue;
         } else if (GetFlagArgValAndSplit("src_asd", arg, FLAG_srcAsdFiles)) {
           continue;
+        } else {
+          printf("ERROR: Unknown flag or invalid value: \"%s\"\n", arg);
+          Usage();
+          errs = 1;
         }
       } else {  // single dash
         for (++arg; *arg; ++arg) {
@@ -315,6 +334,8 @@ class BaseApp {
   virtual NvCV_Status SetParameters(double src_video_fps, unsigned max_num_regions) { return NVCV_SUCCESS; }
   virtual NvCV_Status GetNumInitialFrames(unsigned int& num_initial_frames) { return NVCV_SUCCESS; }
   virtual NvCV_Status GenerateNthOutputVizImage(unsigned n, cv::Mat& result) = 0;
+  virtual NvCV_Status GenerateNthOverlayMatteVizImage(unsigned n, cv::Mat& result) = 0;
+  virtual NvCV_Status GenerateNthOverlayImageVizImage(unsigned n, cv::Mat& result) = 0;
   virtual NvCV_Status Load() { return NvAR_Load(m_effect); }
   virtual NvCV_Status Run(std::vector<float>& audio_batched, std::vector<unsigned>& audio_num_samples,
                           const unsigned* batch_indices, unsigned batchsize,
@@ -352,6 +373,8 @@ class LipsyncApp : public BaseApp {
  public:
   NvCVImage m_outVid, m_nthDstImg, m_nthSrcImg, m_firstSrcImg;
   NvCVImage m_nvTempResult, m_nthImg;
+  NvCVImage m_outOverlayMatte = {}, m_nthOverlayMatte = {};
+  NvCVImage m_outOverlayImage = {}, m_nthOverlayImage = {};
 
   NvCV_Status AllocateBuffers(unsigned src_vid_width, unsigned src_vid_height, unsigned num_streams) {
     NvCV_Status err = NVCV_SUCCESS;
@@ -360,6 +383,12 @@ class LipsyncApp : public BaseApp {
     // Allocate the output image
     BAIL_IF_ERR(err = AllocateBatchBuffer(&m_outVid, num_streams, src_vid_width, src_vid_height, NVCV_BGR, NVCV_U8,
                                           NVCV_CHUNKY, FLAG_useTritonGRPC ? NVCV_CPU : NVCV_CUDA, 1));
+    if (FLAG_outputOverlay) {
+      BAIL_IF_ERR(err = AllocateBatchBuffer(&m_outOverlayMatte, num_streams, src_vid_width, src_vid_height, NVCV_A,
+                                            NVCV_U8, NVCV_PLANAR, FLAG_useTritonGRPC ? NVCV_CPU : NVCV_CUDA, 1));
+      BAIL_IF_ERR(err = AllocateBatchBuffer(&m_outOverlayImage, num_streams, src_vid_width, src_vid_height, NVCV_BGR,
+                                            NVCV_U8, NVCV_CHUNKY, FLAG_useTritonGRPC ? NVCV_CPU : NVCV_CUDA, 1));
+    }
 
   bail:
     return err;
@@ -372,6 +401,10 @@ class LipsyncApp : public BaseApp {
     NvCVImage_Dealloc(&m_firstSrcImg);
     NvCVImage_Dealloc(&m_nvTempResult);
     NvCVImage_Dealloc(&m_nthImg);
+    NvCVImage_Dealloc(&m_outOverlayMatte);
+    NvCVImage_Dealloc(&m_nthOverlayMatte);
+    NvCVImage_Dealloc(&m_outOverlayImage);
+    NvCVImage_Dealloc(&m_nthOverlayImage);
   }
 
   // Source image, Generated image
@@ -386,6 +419,17 @@ class LipsyncApp : public BaseApp {
     BAIL_IF_ERR(err = NvAR_SetObject(m_effect, NvAR_Parameter_Output(Image),
                                      NthImage(0, m_outVid.height / m_numOfStreams, &m_outVid, &m_nthDstImg),
                                      sizeof(NvCVImage)));  // Set the first of the batched images in ...
+
+    if (FLAG_outputOverlay) {
+      BAIL_IF_ERR(err = NvAR_SetObject(
+                      m_effect, NvAR_Parameter_Output(OverlayMatte),
+                      NthImage(0, m_outOverlayMatte.height / m_numOfStreams, &m_outOverlayMatte, &m_nthOverlayMatte),
+                      sizeof(NvCVImage)));
+      BAIL_IF_ERR(err = NvAR_SetObject(
+                      m_effect, NvAR_Parameter_Output(OverlayImage),
+                      NthImage(0, m_outOverlayImage.height / m_numOfStreams, &m_outOverlayImage, &m_nthOverlayImage),
+                      sizeof(NvCVImage)));
+    }
 
     BAIL_IF_ERR(err = NvAR_SetF32(m_effect, NvAR_Parameter_Config(VideoFPS), src_video_fps));
     BAIL_IF_ERR(err = NvAR_SetU32(m_effect, NvAR_Parameter_Config(Language), FLAG_language));
@@ -404,13 +448,22 @@ class LipsyncApp : public BaseApp {
         const_cast<const void**>(reinterpret_cast<void**>(&video_generation_ready));
     BAIL_IF_ERR(err = NvAR_GetObject(m_effect, NvAR_Parameter_Output(Ready), video_generation_ready_ptr, 0));
     if (!video_generation_ready[n]) return NVCV_SUCCESS;
-    result = cv::Mat(m_outVid.height / m_numOfStreams, m_outVid.width, CV_8UC3);
-    NVWrapperForCVMat(&result, &m_nvTempResult);
-    BAIL_IF_ERR(err = NvCVImage_Transfer(NthImage(n, m_outVid.height / m_numOfStreams, &m_outVid, &m_nthImg),
-                                         &m_nvTempResult, 1, m_cudaStream, &m_tmpImg));
+    BAIL_IF_ERR(err = GenerateNthVizImage(&m_outVid, n, CV_8UC3, result));
 
   bail:
     return err;
+  }
+
+  NvCV_Status GenerateNthOverlayMatteVizImage(unsigned n, cv::Mat& result) {
+    cv::Mat alpha_mask;
+    const NvCV_Status err = GenerateNthVizImage(&m_outOverlayMatte, n, CV_8UC1, alpha_mask);
+    if (err != NVCV_SUCCESS) return err;
+    cv::cvtColor(alpha_mask, result, cv::COLOR_GRAY2BGR);
+    return NVCV_SUCCESS;
+  }
+
+  NvCV_Status GenerateNthOverlayImageVizImage(unsigned n, cv::Mat& result) {
+    return GenerateNthVizImage(&m_outOverlayImage, n, CV_8UC3, result);
   }
 
   NvCV_Status GetNumInitialFrames(unsigned int& num_initial_frames) {
@@ -418,6 +471,16 @@ class LipsyncApp : public BaseApp {
     BAIL_IF_ERR(err = NvAR_GetU32(m_effect, NvAR_Parameter_Config(NumInitialFrames), &num_initial_frames));
   bail:
     return err;
+  }
+
+ private:
+  NvCV_Status GenerateNthVizImage(NvCVImage* batched_output, unsigned n, int cv_type, cv::Mat& result) {
+    const unsigned output_height = batched_output->height / m_numOfStreams;
+    result = cv::Mat(output_height, batched_output->width, cv_type);
+    NvCVImage_Init(&m_nvTempResult, result.cols, result.rows, static_cast<int>(result.step), result.data,
+                   batched_output->pixelFormat, batched_output->componentType, batched_output->planar, NVCV_CPU);
+    return NvCVImage_Transfer(NthImage(n, output_height, batched_output, &m_nthImg), &m_nvTempResult, 1, m_cudaStream,
+                              &m_tmpImg);
   }
 };
 
@@ -447,6 +510,8 @@ NvCV_Status BatchProcessVideos() {
   std::vector<unsigned> audio_nr_chunks(num_streams);
   std::vector<cv::Mat> src_img_buffer(num_streams);
   std::vector<cv::VideoWriter> list_of_writers(num_streams);
+  std::vector<cv::VideoWriter> overlay_matte_writers(num_streams);
+  std::vector<cv::VideoWriter> overlay_image_writers(num_streams);
   std::vector<cv::VideoCapture> list_of_captures(num_streams);
   std::vector<unsigned> batch_indices(num_streams);
   std::vector<unsigned> input_frame_indices(num_streams, 0);
@@ -461,7 +526,7 @@ NvCV_Status BatchProcessVideos() {
   unsigned frame_count = 0;
   unsigned input_num_samples = 0;
   const unsigned int samples_per_second = LipsyncConstants::kInputSampleRate;  // 16000 Hz
-  unsigned int last_audio_end_sample = 0;
+  std::vector<unsigned int> last_audio_end_sample(num_streams, 0);
   std::vector<double> frame_timestamp(num_streams);
   std::vector<bool> audio_finished(num_streams, false);
   std::vector<int> flush_frames_remaining;
@@ -556,15 +621,33 @@ NvCV_Status BatchProcessVideos() {
 
   // Open video writers
   for (unsigned i = 0; i < num_streams; i++) {
-    size_t period_loc = std::string(FLAG_srcVideoFiles[i]).find_last_of(".");
-    std::string dst_video = std::string(FLAG_srcVideoFiles[i]).substr(0, period_loc);
-    dst_video = dst_video + "_" + FLAG_outputNameTag + "." + FLAG_outputFormat;
+    const std::string dst_video = GetOutputVideoPath(FLAG_srcVideoFiles[i]);
 
     list_of_writers[i].open(dst_video, StringToFourcc(FLAG_outputCodec), src_video_fps,
                             cv::Size(src_video_width, src_video_height));
     if (!list_of_writers[i].isOpened()) {
       printf("Error: Could not open video writer for video %s.\n", dst_video.c_str());
       return NVCV_ERR_WRITE;
+    }
+
+    if (FLAG_outputOverlay) {
+      const std::string overlay_matte_video =
+          GetOutputVideoPath(FLAG_srcVideoFiles[i], LipsyncConstants::kOverlayMatteOutputSuffix);
+      overlay_matte_writers[i].open(overlay_matte_video, StringToFourcc(FLAG_outputCodec), src_video_fps,
+                                    cv::Size(src_video_width, src_video_height));
+      if (!overlay_matte_writers[i].isOpened()) {
+        printf("Error: Could not open OverlayMatte video writer for video %s.\n", overlay_matte_video.c_str());
+        return NVCV_ERR_WRITE;
+      }
+
+      const std::string overlay_image_video =
+          GetOutputVideoPath(FLAG_srcVideoFiles[i], LipsyncConstants::kOverlayImageOutputSuffix);
+      overlay_image_writers[i].open(overlay_image_video, StringToFourcc(FLAG_outputCodec), src_video_fps,
+                                    cv::Size(src_video_width, src_video_height));
+      if (!overlay_image_writers[i].isOpened()) {
+        printf("Error: Could not open OverlayImage video writer for video %s.\n", overlay_image_video.c_str());
+        return NVCV_ERR_WRITE;
+      }
     }
   }
 
@@ -579,13 +662,11 @@ NvCV_Status BatchProcessVideos() {
         list_of_captures[i] >> frames_t_1[i];  // Reading the next frame to know if the video has ended
                                                // as it is not possible to know if current frame is last
                                                // without reading the next frame
-        if (frames_t_1[i].empty() || audio_finished[i]) {
+        if (frames_t_1[i].empty()) {
           if (FLAG_verbose) {
-            if (frames_t_1[i].empty()) {
-              printf("Video Stream %d ending at frame %d\n ", i, frame_count);
-              list_of_captures[i].release();  // release the capture if video stream is ending
-            }
+            printf("Video Stream %d ending at frame %d\n ", i, frame_count);
           }
+          list_of_captures[i].release();  // release the capture if video stream is ending
         }
       }
 
@@ -614,12 +695,12 @@ NvCV_Status BatchProcessVideos() {
         BAIL_IF_ERR(err = TransferToNthImage(batchsize, &nv_img, &app->m_srcVid, 1, app->m_cudaStream, &app->m_tmpImg));
       }
       std::vector<float> audio_frame;
-      unsigned int audio_start_sample = last_audio_end_sample;
+      unsigned int audio_start_sample = last_audio_end_sample[i];
       unsigned requested_audio_end_sample = static_cast<unsigned int>(frame_timestamp[i] * samples_per_second);
       unsigned int audio_end_sample =
           std::min(static_cast<size_t>(requested_audio_end_sample), list_of_audio[i]->size());
       // Store end sample for next frame.
-      last_audio_end_sample = requested_audio_end_sample;
+      last_audio_end_sample[i] = requested_audio_end_sample;
       // Pad with zeros for when audio is finished
       if (audio_finished[i]) {
         audio_frame.insert(audio_frame.end(), requested_audio_end_sample - audio_start_sample, 0.0f);
@@ -682,6 +763,16 @@ NvCV_Status BatchProcessVideos() {
       BAIL_IF_ERR(err = app->GenerateNthOutputVizImage(i, display_frame));
       if (!display_frame.empty()) {
         list_of_writers[video_idx] << display_frame;
+
+        if (FLAG_outputOverlay) {
+          cv::Mat overlay_matte_frame;
+          BAIL_IF_ERR(err = app->GenerateNthOverlayMatteVizImage(i, overlay_matte_frame));
+          overlay_matte_writers[video_idx] << overlay_matte_frame;
+
+          cv::Mat overlay_image_frame;
+          BAIL_IF_ERR(err = app->GenerateNthOverlayImageVizImage(i, overlay_image_frame));
+          overlay_image_writers[video_idx] << overlay_image_frame;
+        }
       }
 
       // Update current frame
@@ -699,10 +790,11 @@ NvCV_Status BatchProcessVideos() {
     }
     frame_count++;
     audio_frame_batched.clear();
-    audio_frame_num_samples.clear();
   }
 bail:
   for (auto& writer : list_of_writers) writer.release();
+  for (auto& writer : overlay_matte_writers) writer.release();
+  for (auto& writer : overlay_image_writers) writer.release();
   return err;
 }
 
@@ -711,6 +803,7 @@ int main(int argc, char** argv) {
   NvCV_Status nv_err;
 
   num_errs = ParseMyArgs(argc, argv);
+  if (num_errs == kHelpRequested) return 0;
   if (num_errs) return num_errs;
 
   nv_err = NvAR_ConfigureLogger(FLAG_logLevel, FLAG_log.c_str(), nullptr, nullptr);

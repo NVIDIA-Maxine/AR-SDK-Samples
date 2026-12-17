@@ -23,7 +23,7 @@
 # ActiveSpeakerDetectionApp #
 #############################
 
-set(REQUIRED_FEATURES nvARActiveSpeakerDetection:1.2.0.0)
+set(REQUIRED_FEATURES nvARActiveSpeakerDetection:1.2.0.1)
 foreach(REQUIRED_FEATURE_AND_VERSION IN LISTS REQUIRED_FEATURES)
   verify_app_feature_dependency(${REQUIRED_FEATURE_AND_VERSION} RESULT)
   if(NOT RESULT)
@@ -46,6 +46,8 @@ set(APP_SRCS
   ActiveSpeakerDetectionApp.cpp
   ${ARSDKSampleApps_utils_DIR}/diarizationReader.cpp
   ${ARSDKSampleApps_utils_DIR}/waveReadWrite.cpp
+  ${ARSDKSampleApps_utils_DIR}/unicodeUtf8Utils.cpp
+  ${ARSDKSampleApps_utils_DIR}/unicodeUtf8Utils.h
 )
 
 add_executable(ActiveSpeakerDetectionApp

@@ -56,6 +56,7 @@ Command-Line Arguments for the BodyTrack Sample Application
 | `--postprocess_joint_angle[={true\|false}]` | Specifies whether to enable or disable the postprocessing steps for joint angles corresponding to the joints predicted with low confidence. Used only when `fullbody_pose_estimation=0`. We recommend that you set this to true when the input is an upper body image or video. |
 | `--app_mode=<mode>`                          | Specifies whether to select body detection or body-pose detection.<br><br>- 0: Set mode to body detection.<br>- 1: Set mode to body-pose detection. |
 | `--temporal[={true\|false}]`                 | Optimizes the results for temporal input frames. If the input is a video, set this value to true. |
+| `--use_pinned_memory[={true\|false}]`        | Use `NVCV_CPU_PINNED` (page-locked) memory for input images. Recommended on WoA (iGPU systems; shared CPU/GPU memory) to avoid extra host↔device copies. Default is false. |
 | `--cache_dir=<path>`                         | Model cache directory (default: `model_path/cache`). WoA only (e.g. RTX Spark). |
 | `--cache_mode={0\|1\|2}`                     | Model cache mode: `0`=Auto (default), `1`=Disabled, `2`=ForceRegenerate. WoA only (e.g. RTX Spark). |
 | `--offline_mode[={true\|false}]`             | Specifies whether to use offline video or an online camera video as the input.<br><br>- `true`: Use offline video as the input.<br>- `false`: Use an online camera as the input. |
@@ -74,6 +75,8 @@ Windows on Arm (WoA) notes
 --------------------------
 
 On Windows on Arm (WoA, e.g. RTX Spark), Body Detection / Body Pose use the **legacy** BodyTrack path. The first model load incurs a one-time JIT (~5 seconds per model) and writes `.cache` files under `model_path/cache` (or `--cache_dir`). Later launches reuse those caches.
+
+Prefer `--use_pinned_memory` on WoA (iGPU systems) for better steady-state transfer performance.
 
 Keyboard Controls for the BodyTrack Sample Application
 ------------------------------------------------------

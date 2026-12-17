@@ -15,8 +15,9 @@ It then:
 
 - Detects 2D body keypoints for each tracked person in every frame (2D mode and 3D mode)
 - In 3D mode, additionally produces 3D keypoints, rest pose, joint rotations, and root pose per person
-- Draws tracking bounding boxes and optional 2D / 3D keypoint overlays on the output video
+- Draws tracking bounding boxes and optional 2D / 3D keypoint or camera-space debug mesh wireframe overlays on the output video
 - Optionally writes per-frame keypoint data as JSONL
+- Optionally writes tracked 3D bodies as one animated binary glTF (`.glb`) file
 
 Mode is chosen at load time via `--mode`:
 
@@ -37,6 +38,20 @@ The current CMake target requires both of the following features, including when
 - nvAR3DBodyPoseEstimation
 - nvARBodyDetection
 
+Optional Canonical Mesh Asset
+-----------------------------
+
+The SOMA 0.0.1 canonical mesh asset, `soma_0_0_1.glb`, is not required to run
+the feature or the app. It is used only when `--mesh_asset` explicitly requests
+canonical mesh metadata validation for debug mesh rendering or GLB export.
+
+Installing `nvAR3DBodyPoseEstimation` with `install_feature.ps1` or
+`install_feature.sh` downloads the asset to `bin/models` on Windows or
+`lib/models` on Linux. For manual installation, locate NGC model
+`nvar3dbodyposeestimation` under organization `nvidia` and team `maxine`, select
+the model version matching the SDK version, platform, and GPU architecture,
+then download `soma_0_0_1.glb` and pass its local path through `--mesh_asset`.
+
 Usage
 -----
 
@@ -51,19 +66,52 @@ Usage
 
 | Argument                          | Description |
 |-----------------------------------|-------------|
+| `--cache_dir=<path>`              | Model cache directory (default: `model_path/cache`). WoA only (e.g. RTX Spark) |
+| `--cache_mode=(0\|1\|2)`          | Model cache mode: `0`=Auto (default), `1`=Disabled, `2`=ForceRegenerate. WoA only (e.g. RTX Spark) |
 | `--codec=<fourcc>`                | FourCC for output video (default: `mp4v`) |
-| `--draw_keypoints=(0\|1\|2)`      | Keypoint overlay: `0` = 2D only, `1` = 3D only, `2` = both (default) |
 | `--focal_length=<float>`          | Positive focal length in pixels used for the app's projected-3D overlay. If omitted or non-positive, the SDK uses its default and the overlay uses the frame diagonal |
+| `--glb_freeze_bind_shape[=<bool>]` | Keep the first bind shape for each continuous tracked-person lifetime in GLB output (default: false) |
 | `--help`                          | Print this help |
 | `--in_file=<path>`                | Input video file path (required; alias: `--in`) |
 | `--input_tracking_bboxes=<path>`  | Per-frame tracked-bbox file, optional. If omitted, Body Detection feature used |
 | `--log=<path\|stderr>`            | NvAR log destination (default: `stderr`) |
 | `--log_level=<0\|1\|2\|3>`        | NvAR log level: `FATAL\|ERROR\|WARNING\|INFO` (default: 1) |
+| `--mesh_asset=<path>`              | Optional path to the canonical mesh GLB; valid only with debug mesh view bit `8` or `--out_glb` |
 | `--mode=(0\|1)`                   | `0` = 2D mode (live), `1` = 3D mode (default, delayed paired 2D + 3D) |
 | `--model_path=<path>`             | Directory containing the TRT models (defaults to env `NVAR_MODEL_DIR`) |
 | `--out_file=<path>`               | Output video file path (default: `bodyPose3DOutput.mp4`; alias: `--out`) |
+| `--out_glb=<path>`                | Animated binary glTF output path (optional, 3D mode only) |
 | `--out_json=<path>`               | Output JSONL file path (optional) |
+| `--use_pinned_memory[=<bool>]`    | Use `NVCV_CPU_PINNED` (page-locked) memory for input images. Recommended on WoA (iGPU systems; shared CPU/GPU memory) to avoid extra host↔device copies (default: false) |
+| `--view_mode=<uint>`              | Overlay bitmask: `1` = bboxes, `2` = 2D keypoints, `4` = projected 3D joints, `8` = debug mesh wireframe. Combine overlays with bitwise OR or by adding their values (default: `7` = `1 + 2 + 4`). Debug mesh rendering requires `--mode=1` |
 | `--verbose[=(true\|false)]`       | Enable verbose output (default: false) |
+
+`--view_mode` is a bit field. The app accepts any combination of the supported
+bits and rejects values containing other bits. Common values are:
+
+- `0`: no video overlays
+- `3 = 1 | 2`: bboxes and 2D keypoints
+- `5 = 1 | 4`: bboxes and projected 3D joints
+- `7 = 1 | 2 | 4`: bboxes, 2D keypoints, and projected 3D joints (default)
+- `15 = 1 | 2 | 4 | 8`: all overlays, including the debug mesh wireframe
+
+In 2D mode (`--mode=0`), projected 3D bit `4` has no effect and debug mesh bit `8` is
+invalid. In 3D mode (`--mode=1`), all four bits are available.
+
+`--out_glb` requires `--mode=1` and cannot be combined with debug mesh overlay bit
+`8`. GLB export may still be combined with bbox, 2D-keypoint, and projected
+3D-joint overlays.
+
+The debug mesh overlay is a simple CPU wireframe projection intended only for
+diagnostics. It does not provide depth testing, occlusion handling, materials,
+lighting, or production rendering guarantees. Applications should consume the
+SDK mesh outputs or GLB export with their own renderer.
+
+By default, the app reads immutable topology and skinning metadata from the
+public SDK API. To validate or consume the installed or manually downloaded
+canonical asset, pass `--mesh_asset=<asset-directory>/soma_0_0_1.glb` with
+debug mesh rendering or GLB export. An explicitly supplied asset must match the
+loaded feature.
 
 ### Example
 
@@ -77,7 +125,7 @@ BodyPose3DApp \
   --input_tracking_bboxes="<bboxes>.txt" \
   --out_file="<output>.mp4" \
   --out_json="<output>.jsonl" \
-  --draw_keypoints=2 \
+  --view_mode=7 \
   --verbose \
   --log_level=3
 ```
@@ -92,7 +140,7 @@ BodyPose3DApp \
   --mode=1 \
   --out_file="<output>.mp4" \
   --out_json="<output>.jsonl" \
-  --draw_keypoints=2 \
+  --view_mode=7 \
   --verbose \
   --log_level=3
 ```
@@ -100,24 +148,73 @@ BodyPose3DApp \
 The supplied run scripts use the sample video and tracked-bbox file copied next
 to the executable by the build.
 
+On Windows, pass output overrides to the launcher, for example:
+
+```bat
+run_bodypose3dapp.bat --out_file="output files\pose.mp4" --out_json="output files\pose.jsonl"
+```
+
+On Linux, use `./run_bodypose3dapp.sh` with the same options. Use the app's
+`--name=value` syntax, not `--name value`. The launchers parse output overrides
+before running the app and check that the requested video and optional JSONL
+exist and are non-empty. Later arguments override the defaults; app failures
+preserve their exit code.
+On Windows, quote output path values, including empty values and filenames with
+spaces or command delimiters such as `=`.
+
 ```bash
-# 2D mode with externally supplied tracked bounding boxes
+# 2D mode with bboxes and 2D keypoints (view mode 3 = 1 | 2)
 BodyPose3DApp \
   --model_path="<models>" \
   --in_file="<input>.mp4" \
   --input_tracking_bboxes="<bboxes>.txt" \
   --out_file="<output>.mp4" \
-  --mode=0
+  --mode=0 \
+  --view_mode=3
 ```
 
 ```bash
-# 3D mode with 3D-only keypoint overlay (no 2D drawn on top)
+# 3D mode with bboxes and projected 3D joints (view mode 5 = 1 | 4)
 BodyPose3DApp \
   --model_path="<models>" \
   --in_file="<input>.mp4" \
   --input_tracking_bboxes="<bboxes>.txt" \
   --out_file="<output>.mp4" \
-  --draw_keypoints=1
+  --view_mode=5
+```
+
+```bash
+# 3D mode with all overlays, including the debug mesh wireframe (view mode 15 = 1 | 2 | 4 | 8)
+BodyPose3DApp \
+  --model_path="<models>" \
+  --in_file="3DBPSampleTrackedBBoxes.mp4" \
+  --input_tracking_bboxes="3DBPSampleTrackedBBoxes.txt" \
+  --view_mode=15 \
+  --out_file="bodyPose3DMeshOutput.mp4"
+```
+
+```bash
+# 3D mode with video overlays and animated GLB export
+BodyPose3DApp \
+  --model_path="<models>" \
+  --in_file="3DBPSampleTrackedBBoxes.mp4" \
+  --input_tracking_bboxes="3DBPSampleTrackedBBoxes.txt" \
+  --view_mode=7 \
+  --out_file="bodyPose3DOutput.mp4" \
+  --out_glb="bodyPose3DAnimation.glb"
+```
+
+The same export using canonical GLB metadata is:
+
+```bash
+BodyPose3DApp \
+  --model_path="<models>" \
+  --mesh_asset="<asset-directory>/soma_0_0_1.glb" \
+  --in_file="<input>.mp4" \
+  --input_tracking_bboxes="<bboxes>.txt" \
+  --mode=1 \
+  --view_mode=7 \
+  --out_glb="bodyPose3DAnimation.glb"
 ```
 
 ## Tracking Bboxes Input
@@ -141,7 +238,7 @@ The file is plain text:
 - `frame_id` is zero-based. A frame ID may appear multiple times (one entry per active track).
 - Rows with non-positive `w` or `h`, including sentinel rows such as `-1 -1 -1 -1`, are ignored.
 - A frame with no valid row is passed to the pose feature with zero tracking boxes.
-- If a frame contains more boxes than the pose feature's `MaxBoxesPerFrame`, the app uses the first `MaxBoxesPerFrame` rows for that frame.
+- Body Pose exposes `MaxBoxesPerFrame` as a fixed, read-only capacity. The app rejects an input file if any frame exceeds it; it does not silently truncate a valid input frame.
 
 The matching sample file is `3DBPSampleTrackedBBoxes.txt`, shipped alongside `3DBPSampleTrackedBBoxes.mp4` in the SDK resources.
 
@@ -151,14 +248,30 @@ The matching sample file is `3DBPSampleTrackedBBoxes.txt`, shipped alongside `3D
 
 If `--out_json` is provided, the app writes one JSON object per committed output frame to the JSONL file.
 
+If `--out_glb` is provided, the app writes a self-contained glTF 2.0 binary
+containing camera-space bind meshes, skins, and joint animation for each
+continuous tracked-person segment. The file keeps all 12 SDK skinning
+influences as `JOINTS_0..2` and `WEIGHTS_0..2`; exact playback requires a glTF
+viewer that supports all three influence sets. Mesh data is not added to the
+JSONL output.
+
+By default, a bind-shape update starts a new glTF mesh and skin segment. With
+`--glb_freeze_bind_shape`, the exporter instead keeps the first bind shape for
+each continuous tracked-person lifetime and rebases later pose transforms to
+that shape. A disappearance ends the lifetime, so a reappearing tracking ID
+starts with a new bind shape.
+
 The application generates an output video file with:
 
 - **Per-track bounding box and `ID:` label**: color is selected deterministically from a 10-color palette using the tracking ID, so colors repeat for some IDs
 - **Green keypoints / skeleton**: 2D keypoints
 - **Red keypoints / skeleton**: projected 3D keypoints (3D mode only)
-- `--draw_keypoints` controls only the overlay; bounding boxes are always drawn
-- In 2D mode (`--mode=0`) no 3D keypoints are produced; `--draw_keypoints=1` therefore draws no keypoints
-- 2D keypoints (and, in 3D mode, 3D keypoints + rest pose + joint rotations + root pose) are always written to `--out_json` when JSON output is enabled, regardless of `--draw_keypoints`
+- **Track-colored debug wireframe**: optional posed mesh using SDK camera-space vertices and shared topology; its color matches the corresponding bbox (3D mode only)
+- The 2D overlay renders joints with confidence greater than `0.3`; JSONL retains all raw keypoints and confidences
+- `--view_mode` controls only video overlays; setting debug mesh bit `8` also enables the SDK mesh output needed for rendering
+- In 2D mode (`--mode=0`) no 3D keypoints are produced, and the debug mesh bit is rejected
+- 2D keypoints (and, in 3D mode, 3D keypoints + rest pose + joint rotations + root pose) are always written to `--out_json` when JSON output is enabled, regardless of `--view_mode`
+- Mesh vertices and topology are not added to JSONL. CPU debug wireframe drawing adds work proportional to visible bodies and unique mesh edges.
 
 JSONL record schema (one object per committed output frame).
 
@@ -212,7 +325,7 @@ scalar API outputs as JSON fields.
 
 ## FFmpeg Video Backend (Optional)
 
-### Windows
+### Windows x64
 
 To use the FFmpeg video backend instead of the default Microsoft Media Foundation decoder, install the OpenCV FFmpeg backend DLL that matches the OpenCV version and architecture used by the sample app:
 
@@ -222,6 +335,11 @@ To use the FFmpeg video backend instead of the default Microsoft Media Foundatio
 4. Copy the matching FFmpeg backend DLL into the same folder as `BodyPose3DApp.exe`.
 
 The app will default to the FFmpeg backend if it is available.
+
+### Windows ARM64
+
+There are no prebuilt OpenCV binaries with FFmpeg support for Windows on ARM, so OpenCV FFMPEG plugin has to be built from source on an ARM64 machine. 
+[`external/README.md`](../../external/README.md) walks through the build step by step -- clone OpenCV, unpack the `winarm64` FFmpeg, configure with the native ARM64 toolchain, build, and deploy. `external/build-opencv-arm64.ps1` automates all of it.
 
 ### Linux
 

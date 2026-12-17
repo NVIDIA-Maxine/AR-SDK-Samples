@@ -7,12 +7,13 @@ DEFAULT_VIDEO="3DBPSampleTrackedBBoxes.mp4"
 DEFAULT_TRACKING_BBOX="3DBPSampleTrackedBBoxes.txt"
 
 # The script always passes --output_name_tag=output_bodypose3d below. Track any
-# user overrides (--video / --output_path / --output_name_tag / --save_json) so
+# user overrides (--video / --output_path / --output_name_tag / --out_glb / --save_json) so
 # we can verify the expected output files after the app exits.
 VIDEO=""
 TRACKING_BBOX=""
 OUTPUT_PATH=""
 OUTPUT_NAME_TAG="output_bodypose3d"
+OUT_GLB=""
 SAVE_JSON=0
 for arg in "$@"
 do
@@ -21,6 +22,7 @@ do
         --tracking_bbox=*)   TRACKING_BBOX="${arg#--tracking_bbox=}";;
         --output_path=*)     OUTPUT_PATH="${arg#--output_path=}";;
         --output_name_tag=*) OUTPUT_NAME_TAG="${arg#--output_name_tag=}";;
+        --out_glb=*)         OUT_GLB="${arg#--out_glb=}";;
         --save_json)         SAVE_JSON=1;;
         --save_json=true)    SAVE_JSON=1;;
         --save_json=false)   SAVE_JSON=0;;
@@ -61,20 +63,21 @@ if [ $status -ne 0 ]; then
 fi
 
 # The app derives its output base from --output_path (if set) otherwise from the
-# input video's path (extension stripped), then appends the tag + fixed suffixes.
+# input video's path (extension stripped), then appends the tag.
 if [ -n "$OUTPUT_PATH" ]; then
     OUT_BASE="${OUTPUT_PATH%.*}"
 else
     OUT_BASE="${VIDEO%.*}"
 fi
-OUT_2D="${OUT_BASE}_${OUTPUT_NAME_TAG}_2d_keypoints.mp4"
-OUT_3D="${OUT_BASE}_${OUTPUT_NAME_TAG}_3d_projected.mp4"
+OUT_VIDEO="${OUT_BASE}_${OUTPUT_NAME_TAG}.mp4"
 OUT_JSONL="${OUT_BASE}_${OUTPUT_NAME_TAG}.jsonl"
 
-check_output "$OUT_2D" || exit 1
-check_output "$OUT_3D" || exit 1
+check_output "$OUT_VIDEO" || exit 1
 if [ "$SAVE_JSON" = "1" ]; then
     check_output "$OUT_JSONL" || exit 1
+fi
+if [ -n "$OUT_GLB" ]; then
+    check_output "$OUT_GLB" || exit 1
 fi
 
 echo "Success: all expected output files were generated."

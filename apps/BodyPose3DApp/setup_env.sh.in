@@ -51,6 +51,7 @@ findfeaturelibpaths() {
         return 0
     fi
 
+    # Find all subdirectories in features directory and build colon-separated list
     feature_paths=""
     for feature_dir in "$features_dir"/*; do
         if [ -d "$feature_dir" ]; then
@@ -71,6 +72,7 @@ findfeaturelibpaths() {
 }
 
 
+# 7.2.2.3 -> 7.2.2
 _TRT_VER_SHORT=$(echo "@REQUIRED_TENSORRT_VER@" | sed 's/^\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\)\..*/\1.\2\.\3/')
 
 _CUDA=`findpath "Cuda @REQUIRED_CUDA_VER@" libcudart.so \
@@ -103,13 +105,15 @@ _ARSDK_MODELS=`findpath "ARSDK models" . \
 
 if [ -x ../../extras/bin/ffmpeg ]
 then
+    # if apps use ffmpeg built from source on rhel
     _EXTRAS=$(cd ../../extras;pwd)
     export PATH=$_EXTRAS/bin:$PATH
     add_ldlibpath "$_EXTRAS/lib"
     add_ldlibpath "$_EXTRAS/lib64"
 fi
 
-_ARSDK_ROOT=$(cd $_ARSDK_LIB/..; pwd)
+# Find feature library paths and add them to LD_LIBRARY_PATH
+_ARSDK_ROOT=$(cd "$_ARSDK_LIB/.."; pwd)
 _FEATURE_PATHS=`findfeaturelibpaths "$_ARSDK_ROOT"`
 
 add_ldlibpath "$_FEATURE_PATHS"
